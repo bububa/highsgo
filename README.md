@@ -99,9 +99,9 @@ Only platforms verified with real native integration and `-race` tests are enabl
 | :--- | :--- | :--- | :--- |
 | `darwin/arm64` | **Accepted & Verified** (native + `-race`) | `runtimes/osx-arm64/native/highs.dylib` | `6df2c529ec865c12912bc25d0517bbb329acd4d10d7348e2963855642362dc8c` |
 | `darwin/amd64` | Manifest-pinned (pending native verification) | `runtimes/osx-x64/native/highs.dylib` | `d1467df3066d62512967bb93f4acb82d3619abca75d2c3a82d5d1bd0728cce5d` |
-| `linux/amd64` | Manifest-pinned (pending native verification) | `runtimes/linux-x64/native/highs.so` | `c36f5d1c44f2a1c2c6e910132ad284086e5e123b00fb77b0cc8ed2ae09c17877` |
-| `linux/arm64` | Manifest-pinned (pending native verification) | `runtimes/linux-arm64/native/highs.so` | `83d1ebd43a1ee107549af061aba716bc9ab554ab4e4bcf211a5bd993019324b0` |
-| `windows/amd64` | Manifest-pinned (pending native verification) | `runtimes/win-x64/native/highs.dll` | `d09f3928e1809d3506e9047762afe37f1b386bfea32172730b14bca90ec7613d` |
+| `linux/amd64` | **Accepted & Verified** (native + `-race`) | `runtimes/linux-x64/native/highs.so` | `c36f5d1c44f2a1c2c6e910132ad284086e5e123b00fb77b0cc8ed2ae09c17877` |
+| `linux/arm64` | **Accepted & Verified** (native + `-race`) | `runtimes/linux-arm64/native/highs.so` | `83d1ebd43a1ee107549af061aba716bc9ab554ab4e4bcf211a5bd993019324b0` |
+| `windows/amd64` | **Accepted & Verified** (native + `-race`) | `runtimes/win-x64/native/highs.dll` | `d09f3928e1809d3506e9047762afe37f1b386bfea32172730b14bca90ec7613d` |
 | `windows/arm64` | Manifest-pinned (pending native verification) | `runtimes/win-arm64/native/highs.dll` | `eddd49ceeff11ff8ed2322bfb66d74c62dae9e5b2a097a3e0067e49bc21bbec9` |
 
 See **[DEVELOPMENT.md](DEVELOPMENT.md)** for instructions on running native verification and promoting additional platforms.

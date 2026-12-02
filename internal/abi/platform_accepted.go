@@ -8,7 +8,10 @@ import "slices"
 // Add a platform here only after running the full native test suite on real
 // hardware or CI for that target.
 var acceptedPlatforms = map[string]bool{
-	"darwin/arm64": true,
+	"darwin/arm64":  true,
+	"linux/amd64":   true,
+	"linux/arm64":   true,
+	"windows/amd64": true,
 }
 
 // IsPlatformAccepted reports whether goos/goarch has passed native acceptance.

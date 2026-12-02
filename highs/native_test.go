@@ -637,7 +637,17 @@ func TestNativeAutoLoadEndToEndDownload(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	freshDir := t.TempDir()
+	freshDir, err := os.MkdirTemp("", "highsgo-e2e-*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() {
+		// Loaded native libraries are never unloaded; on Windows, the OS locks
+		// mapped DLL files until process exit, so ignore cleanup errors there.
+		if err := os.RemoveAll(freshDir); err != nil && runtime.GOOS != "windows" {
+			t.Errorf("cleanup temp dir: %v", err)
+		}
+	})
 	lib, err := highs.AutoLoad(ctx, freshDir, highs.WithSkipSystemPaths(true))
 	if err != nil {
 		t.Fatalf("AutoLoad fresh download failed: %v", err)
