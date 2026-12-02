@@ -1,0 +1,461 @@
+package highs
+
+import (
+	"fmt"
+
+	"github.com/bububa/highsgo/internal/abi"
+)
+
+// noCopy may be embedded into structs which must not be copied after first use.
+// Checked by `go vet -copylocks`.
+type noCopy struct{}
+
+func (*noCopy) Lock()   {}
+func (*noCopy) Unlock() {}
+
+// Sense specifies whether an optimization model minimizes or maximizes its objective.
+type Sense int
+
+const (
+	SenseUnknown Sense = iota
+	Minimize
+	Maximize
+)
+
+func (s Sense) String() string {
+	switch s {
+	case Minimize:
+		return "Minimize"
+	case Maximize:
+		return "Maximize"
+	default:
+		return "Unknown"
+	}
+}
+
+func (s Sense) toABI() (abi.HighsInt, bool) {
+	switch s {
+	case Minimize:
+		return abi.ObjSenseMinimize, true
+	case Maximize:
+		return abi.ObjSenseMaximize, true
+	default:
+		return 0, false
+	}
+}
+
+// VarType specifies the integrality domain of a decision variable.
+// The zero value is Continuous.
+type VarType int
+
+const (
+	Continuous VarType = iota
+	Integer
+	SemiContinuous
+	SemiInteger
+	ImplicitInteger
+)
+
+func (v VarType) String() string {
+	switch v {
+	case Continuous:
+		return "Continuous"
+	case Integer:
+		return "Integer"
+	case SemiContinuous:
+		return "SemiContinuous"
+	case SemiInteger:
+		return "SemiInteger"
+	case ImplicitInteger:
+		return "ImplicitInteger"
+	default:
+		return fmt.Sprintf("VarType(%d)", int(v))
+	}
+}
+
+func (v VarType) toABI() (abi.HighsInt, bool) {
+	switch v {
+	case Continuous:
+		return abi.VarTypeContinuous, true
+	case Integer:
+		return abi.VarTypeInteger, true
+	case SemiContinuous:
+		return abi.VarTypeSemiContinuous, true
+	case SemiInteger:
+		return abi.VarTypeSemiInteger, true
+	case ImplicitInteger:
+		return abi.VarTypeImplicitInteger, true
+	default:
+		return 0, false
+	}
+}
+
+// CallStatus represents the return code of a HiGHS C API invocation.
+type CallStatus int
+
+const (
+	CallStatusUnknown CallStatus = iota
+	CallStatusOK
+	CallStatusWarning
+	CallStatusError
+)
+
+func (c CallStatus) String() string {
+	switch c {
+	case CallStatusOK:
+		return "OK"
+	case CallStatusWarning:
+		return "Warning"
+	case CallStatusError:
+		return "Error"
+	default:
+		return "Unknown"
+	}
+}
+
+func callStatusFromABI(rc abi.HighsInt) CallStatus {
+	switch rc {
+	case abi.StatusOK:
+		return CallStatusOK
+	case abi.StatusWarning:
+		return CallStatusWarning
+	case abi.StatusError:
+		return CallStatusError
+	default:
+		return CallStatusUnknown
+	}
+}
+
+// ModelStatus represents HiGHS's termination status for a solved model.
+type ModelStatus int
+
+const (
+	ModelStatusNotSet ModelStatus = iota
+	ModelStatusLoadError
+	ModelStatusModelError
+	ModelStatusPresolveError
+	ModelStatusSolveError
+	ModelStatusPostsolveError
+	ModelStatusModelEmpty
+	ModelStatusOptimal
+	ModelStatusInfeasible
+	ModelStatusUnboundedOrInfeasible
+	ModelStatusUnbounded
+	ModelStatusObjectiveBound
+	ModelStatusObjectiveTarget
+	ModelStatusTimeLimit
+	ModelStatusIterationLimit
+	ModelStatusUnknown
+	ModelStatusSolutionLimit
+	ModelStatusInterrupt
+	ModelStatusMemoryLimit
+	ModelStatusHighsInterrupt
+)
+
+func (s ModelStatus) String() string {
+	switch s {
+	case ModelStatusNotSet:
+		return "NotSet"
+	case ModelStatusLoadError:
+		return "LoadError"
+	case ModelStatusModelError:
+		return "ModelError"
+	case ModelStatusPresolveError:
+		return "PresolveError"
+	case ModelStatusSolveError:
+		return "SolveError"
+	case ModelStatusPostsolveError:
+		return "PostsolveError"
+	case ModelStatusModelEmpty:
+		return "ModelEmpty"
+	case ModelStatusOptimal:
+		return "Optimal"
+	case ModelStatusInfeasible:
+		return "Infeasible"
+	case ModelStatusUnboundedOrInfeasible:
+		return "UnboundedOrInfeasible"
+	case ModelStatusUnbounded:
+		return "Unbounded"
+	case ModelStatusObjectiveBound:
+		return "ObjectiveBound"
+	case ModelStatusObjectiveTarget:
+		return "ObjectiveTarget"
+	case ModelStatusTimeLimit:
+		return "TimeLimit"
+	case ModelStatusIterationLimit:
+		return "IterationLimit"
+	case ModelStatusUnknown:
+		return "Unknown"
+	case ModelStatusSolutionLimit:
+		return "SolutionLimit"
+	case ModelStatusInterrupt:
+		return "Interrupt"
+	case ModelStatusMemoryLimit:
+		return "MemoryLimit"
+	case ModelStatusHighsInterrupt:
+		return "HighsInterrupt"
+	default:
+		return fmt.Sprintf("ModelStatus(%d)", int(s))
+	}
+}
+
+func modelStatusFromABI(st abi.HighsInt) ModelStatus {
+	switch st {
+	case abi.ModelStatusNotset:
+		return ModelStatusNotSet
+	case abi.ModelStatusLoadError:
+		return ModelStatusLoadError
+	case abi.ModelStatusModelError:
+		return ModelStatusModelError
+	case abi.ModelStatusPresolveError:
+		return ModelStatusPresolveError
+	case abi.ModelStatusSolveError:
+		return ModelStatusSolveError
+	case abi.ModelStatusPostsolveError:
+		return ModelStatusPostsolveError
+	case abi.ModelStatusModelEmpty:
+		return ModelStatusModelEmpty
+	case abi.ModelStatusOptimal:
+		return ModelStatusOptimal
+	case abi.ModelStatusInfeasible:
+		return ModelStatusInfeasible
+	case abi.ModelStatusUnboundedOrInfeasible:
+		return ModelStatusUnboundedOrInfeasible
+	case abi.ModelStatusUnbounded:
+		return ModelStatusUnbounded
+	case abi.ModelStatusObjectiveBound:
+		return ModelStatusObjectiveBound
+	case abi.ModelStatusObjectiveTarget:
+		return ModelStatusObjectiveTarget
+	case abi.ModelStatusTimeLimit:
+		return ModelStatusTimeLimit
+	case abi.ModelStatusIterationLimit:
+		return ModelStatusIterationLimit
+	case abi.ModelStatusUnknown:
+		return ModelStatusUnknown
+	case abi.ModelStatusSolutionLimit:
+		return ModelStatusSolutionLimit
+	case abi.ModelStatusInterrupt:
+		return ModelStatusInterrupt
+	case abi.ModelStatusMemoryLimit:
+		return ModelStatusMemoryLimit
+	case abi.ModelStatusHighsInterrupt:
+		return ModelStatusHighsInterrupt
+	default:
+		return ModelStatusUnknown
+	}
+}
+
+// SolutionStatus indicates whether a primal or dual solution is absent, infeasible, or feasible.
+type SolutionStatus int
+
+const (
+	SolutionStatusNone SolutionStatus = iota
+	SolutionStatusInfeasible
+	SolutionStatusFeasible
+)
+
+func (s SolutionStatus) String() string {
+	switch s {
+	case SolutionStatusNone:
+		return "None"
+	case SolutionStatusInfeasible:
+		return "Infeasible"
+	case SolutionStatusFeasible:
+		return "Feasible"
+	default:
+		return fmt.Sprintf("SolutionStatus(%d)", int(s))
+	}
+}
+
+func solutionStatusFromABI(st abi.HighsInt) SolutionStatus {
+	switch st {
+	case abi.SolutionStatusInfeasible:
+		return SolutionStatusInfeasible
+	case abi.SolutionStatusFeasible:
+		return SolutionStatusFeasible
+	default:
+		return SolutionStatusNone
+	}
+}
+
+// MatrixFormat selects compressed sparse column (CSC) or compressed sparse row (CSR) layout.
+type MatrixFormat int
+
+const (
+	MatrixFormatUnknown MatrixFormat = iota
+	MatrixFormatColwise
+	MatrixFormatRowwise
+)
+
+func (f MatrixFormat) toABI() (abi.HighsInt, bool) {
+	switch f {
+	case MatrixFormatColwise:
+		return abi.MatrixFormatColwise, true
+	case MatrixFormatRowwise:
+		return abi.MatrixFormatRowwise, true
+	default:
+		return 0, false
+	}
+}
+
+// HessianFormat selects the sparse storage layout for a quadratic objective Hessian.
+type HessianFormat int
+
+const (
+	HessianFormatUnknown HessianFormat = iota
+	HessianFormatTriangular
+	HessianFormatSquare
+)
+
+func (f HessianFormat) toABI() (abi.HighsInt, bool) {
+	switch f {
+	case HessianFormatTriangular:
+		return abi.HessianFormatTriangular, true
+	case HessianFormatSquare:
+		return abi.HessianFormatSquare, true
+	default:
+		return 0, false
+	}
+}
+
+// Var identifies a column (decision variable) in a Model.
+type Var int32
+
+// Index returns the zero-based column index of the variable.
+func (v Var) Index() int { return int(v) }
+
+// Constraint identifies a row (linear constraint) in a Model.
+type Constraint int32
+
+// Index returns the zero-based row index of the constraint.
+func (c Constraint) Index() int { return int(c) }
+
+// Term represents one linear term (Coeff * Var) inside a constraint.
+type Term struct {
+	Var   Var
+	Coeff float64
+}
+
+// VarSpec describes a decision variable for AddVarSpec or AddVars.
+type VarSpec struct {
+	Lower float64
+	Upper float64
+	Cost  float64
+	Type  VarType
+}
+
+// SparseMatrix holds a sparse constraint matrix in CSC (MatrixFormatColwise)
+// or CSR (MatrixFormatRowwise) form.
+//
+// Starts has length numCols (for Colwise) or numRows (for Rowwise), matching
+// HiGHS's C API convention.
+type SparseMatrix struct {
+	Format  MatrixFormat
+	Starts  []int32
+	Indices []int32
+	Values  []float64
+}
+
+// HessianSpec describes the sparse Hessian matrix Q for the quadratic objective
+// term 0.5 * x^T Q x.
+//
+// For HiGHS, Format should be HessianFormatTriangular with the lower-triangular
+// entries stored in CSC format (equivalently upper-triangular in CSR format).
+type HessianSpec struct {
+	Dim     int
+	Format  HessianFormat
+	Starts  []int32
+	Indices []int32
+	Values  []float64
+}
+
+// ModelSpec defines an entire LP, MILP, or QP model for batch loading via PassModel.
+type ModelSpec struct {
+	Sense       Sense
+	Offset      float64
+	ColCosts    []float64
+	ColLowers   []float64
+	ColUppers   []float64
+	RowLowers   []float64
+	RowUppers   []float64
+	A           SparseMatrix
+	Hessian     *HessianSpec
+	Integrality []VarType
+}
+
+// SolveInfo holds solver telemetry copied out of HiGHS after a solve.
+type SolveInfo struct {
+	RuntimeSeconds       float64
+	SimplexIterations    int
+	IPMIterations        int
+	MIPNodeCount         int64
+	MIPGap               float64
+	MIPDualBound         float64
+	PrimalSolutionStatus SolutionStatus
+	DualSolutionStatus   SolutionStatus
+}
+
+// Solution holds the Go-owned optimization result returned by Model.Solve.
+// It remains completely valid after Model.Close.
+type Solution struct {
+	Status     ModelStatus
+	CallStatus CallStatus
+	Objective  float64
+	ColValues  []float64
+	ColDuals   []float64
+	RowValues  []float64
+	RowDuals   []float64
+	Info       SolveInfo
+}
+
+// IsOptimal reports whether the model terminated with ModelStatusOptimal.
+func (s *Solution) IsOptimal() bool {
+	return s != nil && s.Status == ModelStatusOptimal
+}
+
+// HasPrimalSolution reports whether primal variable values were extracted.
+func (s *Solution) HasPrimalSolution() bool {
+	return s != nil && len(s.ColValues) > 0 && s.Info.PrimalSolutionStatus != SolutionStatusNone
+}
+
+// HasDualSolution reports whether dual variable values were extracted.
+func (s *Solution) HasDualSolution() bool {
+	return s != nil && len(s.ColDuals) > 0 && s.Info.DualSolutionStatus != SolutionStatusNone
+}
+
+// Value returns the primal solution value for variable v, or 0 if unavailable
+// or out of bounds.
+func (s *Solution) Value(v Var) float64 {
+	if s == nil || v < 0 || int(v) >= len(s.ColValues) {
+		return 0
+	}
+	return s.ColValues[v]
+}
+
+// Dual returns the reduced cost (column dual) for variable v, or 0 if unavailable
+// or out of bounds.
+func (s *Solution) Dual(v Var) float64 {
+	if s == nil || v < 0 || int(v) >= len(s.ColDuals) {
+		return 0
+	}
+	return s.ColDuals[v]
+}
+
+// RowValue returns the primal activity of constraint c, or 0 if unavailable or
+// out of bounds.
+func (s *Solution) RowValue(c Constraint) float64 {
+	if s == nil || c < 0 || int(c) >= len(s.RowValues) {
+		return 0
+	}
+	return s.RowValues[c]
+}
+
+// RowDual returns the dual value (shadow price) of constraint c, or 0 if
+// unavailable or out of bounds.
+func (s *Solution) RowDual(c Constraint) float64 {
+	if s == nil || c < 0 || int(c) >= len(s.RowDuals) {
+		return 0
+	}
+	return s.RowDuals[c]
+}

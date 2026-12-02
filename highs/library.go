@@ -1,0 +1,108 @@
+package highs
+
+import (
+	"fmt"
+
+	"github.com/bububa/highsgo/internal/abi"
+)
+
+// Library represents a verified, loaded libhighs shared library.
+//
+// A Library is safe for concurrent use by multiple goroutines and lives for the
+// process lifetime (native libraries are never unloaded).
+type Library struct {
+	api     *abi.API
+	path    string
+	version string
+}
+
+// PinnedVersion returns the HiGHS version pinned by this release of highsgo.
+func PinnedVersion() string {
+	return abi.PinnedVersion
+}
+
+// Load validates path safety, verifies the file's SHA-256 digest against
+// wantSHA256 before opening the shared library, binds all required HiGHS C
+// symbols, and verifies the library version and HighsInt ABI width.
+func Load(path, wantSHA256 string) (*Library, error) {
+	api, resolved, err := abi.Load(path, wantSHA256)
+	if err != nil {
+		return nil, err
+	}
+	return newLibraryFromAPI(api, resolved), nil
+}
+
+func newLibraryFromAPI(api *abi.API, path string) *Library {
+	ver := abi.PinnedVersion
+	if api != nil && api.Version != nil {
+		if s := abi.GoString(api.Version()); s != "" {
+			ver = s
+		}
+	}
+	return &Library{
+		api:     api,
+		path:    path,
+		version: ver,
+	}
+}
+
+// Version returns the loaded HiGHS library version string (e.g. "1.16.0").
+func (l *Library) Version() string {
+	if l == nil {
+		return ""
+	}
+	return l.version
+}
+
+// Path returns the canonical symlink-resolved filesystem path of the loaded library.
+func (l *Library) Path() string {
+	if l == nil {
+		return ""
+	}
+	return l.path
+}
+
+// NewModel creates a new isolated HiGHS optimization model.
+//
+// Sane defaults are applied automatically before opts:
+//   - output_flag = false (suppress stdout solver logs)
+//   - threads = 1 (avoid thread oversubscription across concurrent Go solves)
+//
+// Callers must call Close() on the returned Model when finished.
+func (l *Library) NewModel(opts ...ModelOption) (*Model, error) {
+	if l == nil || l.api == nil {
+		return nil, fmt.Errorf("%w: nil Library", ErrInvalidInput)
+	}
+	h := l.api.Create()
+	if h == 0 {
+		return nil, fmt.Errorf("%w: Highs_create returned NULL", ErrNativeCall)
+	}
+
+	m := &Model{
+		api:    l.api,
+		handle: h,
+		inf:    l.api.GetInfinity(h),
+	}
+
+	// Apply sane defaults.
+	if err := m.SetOutputFlag(false); err != nil {
+		_ = m.Close()
+		return nil, err
+	}
+	if err := m.SetThreads(1); err != nil {
+		_ = m.Close()
+		return nil, err
+	}
+
+	for _, opt := range opts {
+		if opt == nil {
+			continue
+		}
+		if err := opt(m); err != nil {
+			_ = m.Close()
+			return nil, err
+		}
+	}
+
+	return m, nil
+}

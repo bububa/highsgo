@@ -1,0 +1,665 @@
+package highs_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"os"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/bububa/highsgo/highs"
+	"github.com/bububa/highsgo/internal/abi"
+)
+
+var (
+	nativeLibOnce sync.Once
+	nativeLib     *highs.Library
+	nativeLibErr  error
+)
+
+func loadNativeLibrary(t *testing.T) *highs.Library {
+	t.Helper()
+	if !abi.IsPlatformAccepted(runtime.GOOS, runtime.GOARCH) {
+		t.Skipf("skipping native test on unaccepted platform %s/%s", runtime.GOOS, runtime.GOARCH)
+	}
+
+	nativeLibOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+
+		if explicit := os.Getenv("HIGHS_LIB_PATH"); explicit != "" {
+			art, err := abi.CurrentArtifact()
+			if err != nil {
+				nativeLibErr = err
+				return
+			}
+			nativeLib, nativeLibErr = highs.Load(explicit, art.SHA256)
+			return
+		}
+
+		// Try local cache / system discovery first without network.
+		lib, err := highs.AutoLoad(ctx, "", highs.WithDisableDownload(true))
+		if err == nil {
+			nativeLib = lib
+			return
+		}
+
+		if os.Getenv("HIGHS_ALLOW_DOWNLOAD") == "1" || os.Getenv("CI") == "true" {
+			nativeLib, nativeLibErr = highs.AutoLoad(ctx, "")
+			return
+		}
+
+		nativeLibErr = err
+	})
+
+	if nativeLibErr != nil {
+		if os.Getenv("HIGHS_ALLOW_DOWNLOAD") == "1" || os.Getenv("HIGHS_LIB_PATH") != "" || os.Getenv("CI") == "true" {
+			t.Fatalf("failed to load native libhighs: %v", nativeLibErr)
+		}
+		t.Skipf("native libhighs not installed locally (%v); set HIGHS_LIB_PATH or HIGHS_ALLOW_DOWNLOAD=1 to run native tests", nativeLibErr)
+	}
+	return nativeLib
+}
+
+func assertNear(t *testing.T, name string, got, want, tol float64) {
+	t.Helper()
+	if math.Abs(got-want) > tol {
+		t.Fatalf("%s = %.10f, want %.10f (tol %.1e)", name, got, want, tol)
+	}
+}
+
+func TestNativeContinuousLP(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	if lib.Version() != highs.PinnedVersion() {
+		t.Fatalf("Version = %q, want %q", lib.Version(), highs.PinnedVersion())
+	}
+
+	// Minimize 2x + 3y subject to:
+	//   x + y >= 4
+	//   x + 2y >= 6
+	//   x, y >= 0
+	// Optimum: x = 2, y = 2, obj = 10.
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+
+	x, err := m.AddContinuousVar(0, math.Inf(1), 2)
+	if err != nil {
+		t.Fatalf("AddContinuousVar x: %v", err)
+	}
+	y, err := m.AddContinuousVar(0, math.Inf(1), 3)
+	if err != nil {
+		t.Fatalf("AddContinuousVar y: %v", err)
+	}
+	c1, err := m.AddGE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+	if err != nil {
+		t.Fatalf("AddGE c1: %v", err)
+	}
+	c2, err := m.AddGE(6, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 2})
+	if err != nil {
+		t.Fatalf("AddGE c2: %v", err)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve min LP: %v", err)
+	}
+	// Close immediately to verify Solution is 100% Go-owned.
+	if err := m.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	if !sol.IsOptimal() || !sol.HasPrimalSolution() || !sol.HasDualSolution() {
+		t.Fatalf("unexpected LP solution status: %+v", sol)
+	}
+	assertNear(t, "min obj", sol.Objective, 10.0, 1e-6)
+	assertNear(t, "x", sol.Value(x), 2.0, 1e-6)
+	assertNear(t, "y", sol.Value(y), 2.0, 1e-6)
+	assertNear(t, "row c1", sol.RowValue(c1), 4.0, 1e-6)
+	assertNear(t, "row c2", sol.RowValue(c2), 6.0, 1e-6)
+	assertNear(t, "dual c1", sol.RowDual(c1), 1.0, 1e-6)
+	assertNear(t, "dual c2", sol.RowDual(c2), 1.0, 1e-6)
+
+	// Maximization LP with equality + inequality:
+	// Maximize 5a + 4b subject to:
+	//   a + b == 10
+	//   2a + b <= 16
+	//   0 <= a <= 10, 0 <= b <= 10
+	// Optimum: a = 6, b = 4, obj = 46.
+	m2, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel max: %v", err)
+	}
+	defer m2.Close()
+
+	if err := m2.SetObjectiveSense(highs.Maximize); err != nil {
+		t.Fatalf("SetObjectiveSense: %v", err)
+	}
+	a, _ := m2.AddContinuousVar(0, 10, 5)
+	b, _ := m2.AddContinuousVar(0, 10, 4)
+	_, _ = m2.AddEQ(10, highs.Term{Var: a, Coeff: 1}, highs.Term{Var: b, Coeff: 1})
+	_, _ = m2.AddLE(16, highs.Term{Var: a, Coeff: 2}, highs.Term{Var: b, Coeff: 1})
+
+	sol2, err := m2.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve max LP: %v", err)
+	}
+	if !sol2.IsOptimal() {
+		t.Fatalf("max LP status = %v, want Optimal", sol2.Status)
+	}
+	assertNear(t, "max obj", sol2.Objective, 46.0, 1e-6)
+	assertNear(t, "a", sol2.Value(a), 6.0, 1e-6)
+	assertNear(t, "b", sol2.Value(b), 4.0, 1e-6)
+}
+
+func TestNativeBinaryIP(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	if err := m.SetObjectiveSense(highs.Maximize); err != nil {
+		t.Fatalf("SetObjectiveSense: %v", err)
+	}
+
+	// Group A (EXACTLY_ONE): pick exactly one of a0, a1, a2
+	a0, _ := m.AddBinaryVar(3)
+	a1, _ := m.AddBinaryVar(7)
+	a2, _ := m.AddBinaryVar(5)
+	_, _ = m.AddEQ(1, highs.Term{Var: a0, Coeff: 1}, highs.Term{Var: a1, Coeff: 1}, highs.Term{Var: a2, Coeff: 1})
+
+	// Group B (AT_MOST_ONE): b0, b1 with b0 incompatible with a1
+	b0, _ := m.AddBinaryVar(6)
+	b1, _ := m.AddBinaryVar(4)
+	_, _ = m.AddLE(1, highs.Term{Var: b0, Coeff: 1}, highs.Term{Var: b1, Coeff: 1})
+	_, _ = m.AddLE(1, highs.Term{Var: a1, Coeff: 1}, highs.Term{Var: b0, Coeff: 1})
+
+	// Monotonic chain: c0 >= c1 >= c2, where c0=-2, c1=1, c2=5 (best is taking all 3: net +4)
+	c0, _ := m.AddBinaryVar(-2)
+	c1, _ := m.AddBinaryVar(1)
+	c2, _ := m.AddBinaryVar(5)
+	_, _ = m.AddGE(0, highs.Term{Var: c0, Coeff: 1}, highs.Term{Var: c1, Coeff: -1})
+	_, _ = m.AddGE(0, highs.Term{Var: c1, Coeff: 1}, highs.Term{Var: c2, Coeff: -1})
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve Binary IP: %v", err)
+	}
+	if !sol.IsOptimal() {
+		t.Fatalf("status = %v, want Optimal", sol.Status)
+	}
+	// Best choice:
+	//   Group A+B: (a1=1, b1=1 -> 7+4=11) vs (a2=1, b0=1 -> 5+6=11). Both give 11!
+	//   Chain C: c0=c1=c2=1 -> +4. Total = 15.
+	assertNear(t, "binary IP obj", sol.Objective, 15.0, 1e-6)
+	assertNear(t, "c0", sol.Value(c0), 1.0, 1e-6)
+	assertNear(t, "c1", sol.Value(c1), 1.0, 1e-6)
+	assertNear(t, "c2", sol.Value(c2), 1.0, 1e-6)
+	assertNear(t, "exactly one A", sol.Value(a0)+sol.Value(a1)+sol.Value(a2), 1.0, 1e-6)
+}
+
+func TestNativeMILPWorstStateProfitMaximization(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel(
+		highs.WithTimeLimit(10*time.Second),
+		highs.WithMIPRelGap(0),
+		highs.WithRandomSeed(42),
+	)
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	if err := m.SetObjectiveSense(highs.Maximize); err != nil {
+		t.Fatalf("SetObjectiveSense: %v", err)
+	}
+
+	// Portfolio-style MILP:
+	// 4 assets with binary activation y[i] and integer share-step units q[i] in [0..10].
+	// If active (y[i]=1): 1 <= q[i] <= 8; if inactive (y[i]=0): q[i] = 0.
+	// Cardinality: 2 <= sum(y) <= 3.
+	// Budget: sum(cost[i] * q[i]) <= 50.
+	// Maximize worst-case profit z across 3 market states:
+	//   z <= sum(payoff[s][i] * q[i]) - fixedCost[i]*y[i]  for each state s.
+	costs := []float64{5, 7, 6, 8}
+	fixed := []float64{2, 3, 2, 4}
+	payoffs := [][]float64{
+		{9, 4, 7, 11},
+		{4, 10, 8, 5},
+		{7, 8, 6, 9},
+	}
+
+	z, err := m.AddContinuousVar(math.Inf(-1), math.Inf(1), 1)
+	if err != nil {
+		t.Fatalf("AddContinuousVar z: %v", err)
+	}
+
+	const n = 4
+	y := make([]highs.Var, n)
+	q := make([]highs.Var, n)
+	cardTerms := make([]highs.Term, n)
+	budgetTerms := make([]highs.Term, n)
+
+	for i := 0; i < n; i++ {
+		y[i], err = m.AddBinaryVar(0)
+		if err != nil {
+			t.Fatalf("AddBinaryVar y[%d]: %v", i, err)
+		}
+		q[i], err = m.AddIntVar(0, 8, 0)
+		if err != nil {
+			t.Fatalf("AddIntVar q[%d]: %v", i, err)
+		}
+		// Linking: y[i] <= q[i] <= 8*y[i]
+		_, _ = m.AddGE(0, highs.Term{Var: q[i], Coeff: 1}, highs.Term{Var: y[i], Coeff: -1})
+		_, _ = m.AddLE(0, highs.Term{Var: q[i], Coeff: 1}, highs.Term{Var: y[i], Coeff: -8})
+
+		cardTerms[i] = highs.Term{Var: y[i], Coeff: 1}
+		budgetTerms[i] = highs.Term{Var: q[i], Coeff: costs[i]}
+	}
+
+	// Cardinality 2 <= sum(y) <= 3
+	_, _ = m.AddConstraint(2, 3, cardTerms...)
+	// Budget <= 50
+	_, _ = m.AddLE(50, budgetTerms...)
+
+	// Worst-state profit epigraph constraints: z - sum(payoff*q) + sum(fixed*y) <= 0
+	for _, p := range payoffs {
+		terms := make([]highs.Term, 0, 1+2*n)
+		terms = append(terms, highs.Term{Var: z, Coeff: 1})
+		for i := 0; i < n; i++ {
+			terms = append(terms,
+				highs.Term{Var: q[i], Coeff: -p[i]},
+				highs.Term{Var: y[i], Coeff: fixed[i]},
+			)
+		}
+		_, _ = m.AddLE(0, terms...)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve MILP: %v", err)
+	}
+	if !sol.IsOptimal() || !sol.HasPrimalSolution() {
+		t.Fatalf("MILP status = %v, want Optimal", sol.Status)
+	}
+
+	// Verify integrality, cardinality, budget, and epigraph feasibility.
+	var activeCount int
+	var spent float64
+	for i := 0; i < n; i++ {
+		yv := math.Round(sol.Value(y[i]))
+		qv := math.Round(sol.Value(q[i]))
+		assertNear(t, "binary y", sol.Value(y[i]), yv, 1e-6)
+		assertNear(t, "integer q", sol.Value(q[i]), qv, 1e-6)
+		if yv > 0.5 {
+			activeCount++
+			if qv < 1 || qv > 8 {
+				t.Fatalf("active asset %d has q=%v outside [1,8]", i, qv)
+			}
+		} else if qv != 0 {
+			t.Fatalf("inactive asset %d has q=%v, want 0", i, qv)
+		}
+		spent += costs[i] * qv
+	}
+	if activeCount < 2 || activeCount > 3 {
+		t.Fatalf("activeCount = %d, want in [2,3]", activeCount)
+	}
+	if spent > 50+1e-6 {
+		t.Fatalf("budget spent = %v > 50", spent)
+	}
+
+	minStateProfit := math.Inf(1)
+	for _, p := range payoffs {
+		profit := 0.0
+		for i := 0; i < n; i++ {
+			profit += p[i]*sol.Value(q[i]) - fixed[i]*sol.Value(y[i])
+		}
+		if profit < minStateProfit {
+			minStateProfit = profit
+		}
+	}
+	assertNear(t, "worst-state objective", sol.Objective, minStateProfit, 1e-5)
+	if sol.Objective <= 40 {
+		t.Fatalf("expected strong positive worst-state profit > 40, got %v", sol.Objective)
+	}
+}
+
+func TestNativeConvexQPAndPassModel(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	// Minimize 0.5 * (2*x^2 + 2*y^2) - 4*x - 6*y = x^2 + y^2 - 4x - 6y
+	// subject to: x + y <= 4, x >= 0, y >= 0.
+	// Unconstrained minimum is (2, 3), which violates x+y<=4.
+	// Constrained optimum on x+y=4: x = 1.5, y = 2.5, obj = 2.25 + 6.25 - 6 - 15 = -12.5.
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel QP: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, math.Inf(1), -4)
+	y, _ := m.AddContinuousVar(0, math.Inf(1), -6)
+	_, _ = m.AddLE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+
+	err = m.PassHessian(highs.HessianSpec{
+		Dim:     2,
+		Format:  highs.HessianFormatTriangular,
+		Starts:  []int32{0, 1},
+		Indices: []int32{0, 1},
+		Values:  []float64{2, 2},
+	})
+	if err != nil {
+		t.Fatalf("PassHessian: %v", err)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve QP: %v", err)
+	}
+	if !sol.IsOptimal() {
+		t.Fatalf("QP status = %v, want Optimal", sol.Status)
+	}
+	assertNear(t, "QP obj", sol.Objective, -12.5, 1e-5)
+	assertNear(t, "QP x", sol.Value(x), 1.5, 1e-5)
+	assertNear(t, "QP y", sol.Value(y), 2.5, 1e-5)
+
+	// Also verify batch PassModel on the same convex QP.
+	mBatch, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel PassModel: %v", err)
+	}
+	defer mBatch.Close()
+
+	err = mBatch.PassModel(highs.ModelSpec{
+		Sense:     highs.Minimize,
+		Offset:    0,
+		ColCosts:  []float64{-4, -6},
+		ColLowers: []float64{0, 0},
+		ColUppers: []float64{math.Inf(1), math.Inf(1)},
+		RowLowers: []float64{math.Inf(-1)},
+		RowUppers: []float64{4},
+		A: highs.SparseMatrix{
+			Format:  highs.MatrixFormatRowwise,
+			Starts:  []int32{0},
+			Indices: []int32{0, 1},
+			Values:  []float64{1, 1},
+		},
+		Hessian: &highs.HessianSpec{
+			Dim:     2,
+			Format:  highs.HessianFormatTriangular,
+			Starts:  []int32{0, 1},
+			Indices: []int32{0, 1},
+			Values:  []float64{2, 2},
+		},
+	})
+	if err != nil {
+		t.Fatalf("PassModel: %v", err)
+	}
+	solBatch, err := mBatch.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve PassModel: %v", err)
+	}
+	if !solBatch.IsOptimal() {
+		t.Fatalf("PassModel QP status = %v, want Optimal", solBatch.Status)
+	}
+	assertNear(t, "PassModel QP obj", solBatch.Objective, -12.5, 1e-5)
+}
+
+func buildHardMIP(t *testing.T, lib *highs.Library, opts ...highs.ModelOption) *highs.Model {
+	t.Helper()
+	m, err := lib.NewModel(opts...)
+	if err != nil {
+		t.Fatalf("NewModel hard MIP: %v", err)
+	}
+	const n = 90
+	vars := make([]highs.Var, n)
+	for i := 0; i < n; i++ {
+		v, err := m.AddBinaryVar(-float64(((i*17 + 3) % 29) + 1))
+		if err != nil {
+			_ = m.Close()
+			t.Fatalf("AddBinaryVar: %v", err)
+		}
+		vars[i] = v
+	}
+	for r := 0; r < 12; r++ {
+		terms := make([]highs.Term, n)
+		var sum float64
+		for i := 0; i < n; i++ {
+			w := float64(((i*13 + r*31 + 7) % 41) + 1)
+			terms[i] = highs.Term{Var: vars[i], Coeff: w}
+			sum += w
+		}
+		if _, err := m.AddLE(sum*0.45, terms...); err != nil {
+			_ = m.Close()
+			t.Fatalf("AddLE: %v", err)
+		}
+	}
+	return m
+}
+
+func TestNativeEdgeStatusesAndCooperativeCancel(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	// 1. Empty model.
+	t.Run("EmptyModel", func(t *testing.T) {
+		m, err := lib.NewModel()
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		defer m.Close()
+		sol, err := m.Solve(context.Background())
+		if err != nil {
+			t.Fatalf("Solve empty: %v", err)
+		}
+		if sol.Status != highs.ModelStatusModelEmpty {
+			t.Fatalf("empty status = %v, want ModelEmpty", sol.Status)
+		}
+	})
+
+	// 2. Infeasible LP (x >= 5 and x <= 2).
+	t.Run("Infeasible", func(t *testing.T) {
+		m, err := lib.NewModel()
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		defer m.Close()
+		x, _ := m.AddContinuousVar(0, 10, 1)
+		_, _ = m.AddGE(5, highs.Term{Var: x, Coeff: 1})
+		_, _ = m.AddLE(2, highs.Term{Var: x, Coeff: 1})
+		sol, err := m.Solve(context.Background())
+		if err != nil {
+			t.Fatalf("Solve infeasible: %v", err)
+		}
+		if sol.Status != highs.ModelStatusInfeasible {
+			t.Fatalf("infeasible status = %v, want Infeasible", sol.Status)
+		}
+		if sol.HasPrimalSolution() {
+			t.Fatalf("expected HasPrimalSolution=false on infeasible model")
+		}
+	})
+
+	// 3. Unbounded LP (minimize -x, x >= 0).
+	t.Run("Unbounded", func(t *testing.T) {
+		m, err := lib.NewModel()
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		defer m.Close()
+		_, _ = m.AddContinuousVar(0, math.Inf(1), -1)
+		sol, err := m.Solve(context.Background())
+		if err != nil {
+			t.Fatalf("Solve unbounded: %v", err)
+		}
+		if sol.Status != highs.ModelStatusUnbounded && sol.Status != highs.ModelStatusUnboundedOrInfeasible {
+			t.Fatalf("unbounded status = %v, want Unbounded", sol.Status)
+		}
+	})
+
+	// 4. TimeLimit on hard MIP without context deadline.
+	t.Run("TimeLimit", func(t *testing.T) {
+		m := buildHardMIP(t, lib, highs.WithTimeLimit(50*time.Millisecond), highs.WithRandomSeed(7))
+		defer m.Close()
+		sol, err := m.Solve(context.Background())
+		if err != nil {
+			t.Fatalf("Solve TimeLimit returned unexpected error: %v", err)
+		}
+		if sol.Status != highs.ModelStatusTimeLimit && sol.Status != highs.ModelStatusOptimal {
+			t.Fatalf("status = %v, want TimeLimit (or Optimal)", sol.Status)
+		}
+	})
+
+	// 5. Cooperative context cancellation interrupts a hard MIP promptly.
+	t.Run("CooperativeCancel", func(t *testing.T) {
+		m := buildHardMIP(t, lib, highs.WithTimeLimit(30*time.Second), highs.WithRandomSeed(11))
+		defer m.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+		}()
+
+		start := time.Now()
+		sol, err := m.Solve(ctx)
+		elapsed := time.Since(start)
+
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Solve cancel err = %v (status=%v), want context.Canceled", err, sol.Status)
+		}
+		if sol == nil || (sol.Status != highs.ModelStatusInterrupt && sol.Status != highs.ModelStatusHighsInterrupt) {
+			t.Fatalf("expected Interrupt status, got %+v", sol)
+		}
+		if elapsed > 5*time.Second {
+			t.Fatalf("cooperative cancel took too long: %v", elapsed)
+		}
+	})
+}
+
+func TestNativeConcurrentModelsRace(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	const goroutines = 20
+	var wg sync.WaitGroup
+	errs := make(chan error, goroutines)
+
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			m, err := lib.NewModel(highs.WithThreads(1), highs.WithRandomSeed(id+1))
+			if err != nil {
+				errs <- err
+				return
+			}
+			defer m.Close()
+
+			if id%2 == 0 {
+				// Independent LP
+				x, err := m.AddContinuousVar(0, math.Inf(1), 2)
+				if err != nil {
+					errs <- err
+					return
+				}
+				y, err := m.AddContinuousVar(0, math.Inf(1), 3)
+				if err != nil {
+					errs <- err
+					return
+				}
+				rhs := float64(4 + id)
+				if _, err := m.AddGE(rhs, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1}); err != nil {
+					errs <- err
+					return
+				}
+				sol, err := m.Solve(context.Background())
+				if err != nil {
+					errs <- err
+					return
+				}
+				if !sol.IsOptimal() || math.Abs(sol.Objective-2*rhs) > 1e-5 {
+					errs <- errors.New("unexpected LP result in concurrent solve")
+					return
+				}
+			} else {
+				// Independent MILP (knapsack)
+				if err := m.SetObjectiveSense(highs.Maximize); err != nil {
+					errs <- err
+					return
+				}
+				weights := []float64{3, 4, 5, 2, 6}
+				values := []float64{4, 5, 7, 3, 9}
+				terms := make([]highs.Term, len(weights))
+				for i := range weights {
+					v, err := m.AddBinaryVar(values[i] + float64(id%3))
+					if err != nil {
+						errs <- err
+						return
+					}
+					terms[i] = highs.Term{Var: v, Coeff: weights[i]}
+				}
+				if _, err := m.AddLE(10, terms...); err != nil {
+					errs <- err
+					return
+				}
+				sol, err := m.Solve(context.Background())
+				if err != nil {
+					errs <- err
+					return
+				}
+				if !sol.IsOptimal() || !sol.HasPrimalSolution() {
+					errs <- errors.New("unexpected MILP result in concurrent solve")
+					return
+				}
+			}
+		}(g)
+	}
+
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent native solve failed: %v", err)
+	}
+}
+
+func TestNativeAutoLoadEndToEndDownload(t *testing.T) {
+	if !abi.IsPlatformAccepted(runtime.GOOS, runtime.GOARCH) {
+		t.Skipf("platform %s/%s not accepted", runtime.GOOS, runtime.GOARCH)
+	}
+	if os.Getenv("HIGHS_ALLOW_DOWNLOAD") != "1" {
+		t.Skip("set HIGHS_ALLOW_DOWNLOAD=1 to run live network AutoLoad end-to-end test")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	freshDir := t.TempDir()
+	lib, err := highs.AutoLoad(ctx, freshDir, highs.WithSkipSystemPaths(true))
+	if err != nil {
+		t.Fatalf("AutoLoad fresh download failed: %v", err)
+	}
+	if lib.Version() != highs.PinnedVersion() {
+		t.Fatalf("loaded version = %q, want %q", lib.Version(), highs.PinnedVersion())
+	}
+
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, 10, 1)
+	_, _ = m.AddGE(3, highs.Term{Var: x, Coeff: 1})
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve: %v", err)
+	}
+	if !sol.IsOptimal() {
+		t.Fatalf("status = %v, want Optimal", sol.Status)
+	}
+	assertNear(t, "x", sol.Value(x), 3.0, 1e-6)
+}

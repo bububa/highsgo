@@ -1,0 +1,122 @@
+package abi
+
+// HighsInt is the C integer type used by the pinned HiGHS v1.16.0 shared libraries.
+// Verified against highs_c_api.h and Highs_getSizeofHighsInt() == 4.
+type HighsInt = int32
+
+// ExpectedSizeofHighsInt is the required byte width of C HighsInt.
+const ExpectedSizeofHighsInt HighsInt = 4
+
+// MaxStringLength matches kHighsMaximumStringLength in highs_c_api.h.
+const MaxStringLength = 512
+
+// Return status codes (kHighsStatus* in highs_c_api.h).
+const (
+	StatusError   HighsInt = -1
+	StatusOK      HighsInt = 0
+	StatusWarning HighsInt = 1
+)
+
+// Variable integrality types (kHighsVarType* in highs_c_api.h).
+const (
+	VarTypeContinuous      HighsInt = 0
+	VarTypeInteger         HighsInt = 1
+	VarTypeSemiContinuous  HighsInt = 2
+	VarTypeSemiInteger     HighsInt = 3
+	VarTypeImplicitInteger HighsInt = 4
+)
+
+// Option types (kHighsOptionType* in highs_c_api.h).
+const (
+	OptionTypeBool   HighsInt = 0
+	OptionTypeInt    HighsInt = 1
+	OptionTypeDouble HighsInt = 2
+	OptionTypeString HighsInt = 3
+)
+
+// Info types (kHighsInfoType* in highs_c_api.h).
+const (
+	InfoTypeInt64  HighsInt = -1
+	InfoTypeInt    HighsInt = 1
+	InfoTypeDouble HighsInt = 2
+)
+
+// Objective sense (kHighsObjSense* in highs_c_api.h).
+const (
+	ObjSenseMinimize HighsInt = 1
+	ObjSenseMaximize HighsInt = -1
+)
+
+// Sparse constraint matrix formats (kHighsMatrixFormat* in highs_c_api.h).
+const (
+	MatrixFormatColwise HighsInt = 1
+	MatrixFormatRowwise HighsInt = 2
+)
+
+// Hessian formats (kHighsHessianFormat* in highs_c_api.h).
+const (
+	HessianFormatTriangular HighsInt = 1
+	HessianFormatSquare     HighsInt = 2
+)
+
+// Solution status values (kHighsSolutionStatus* in highs_c_api.h).
+const (
+	SolutionStatusNone       HighsInt = 0
+	SolutionStatusInfeasible HighsInt = 1
+	SolutionStatusFeasible   HighsInt = 2
+)
+
+// Basis validity values (kHighsBasisValidity* in highs_c_api.h).
+const (
+	BasisValidityInvalid HighsInt = 0
+	BasisValidityValid   HighsInt = 1
+)
+
+// Basis status values (kHighsBasisStatus* in highs_c_api.h).
+const (
+	BasisStatusLower    HighsInt = 0
+	BasisStatusBasic    HighsInt = 1
+	BasisStatusUpper    HighsInt = 2
+	BasisStatusZero     HighsInt = 3
+	BasisStatusNonbasic HighsInt = 4
+)
+
+// Model status values (kHighsModelStatus* in highs_c_api.h v1.16.0).
+const (
+	ModelStatusNotset                HighsInt = 0
+	ModelStatusLoadError             HighsInt = 1
+	ModelStatusModelError            HighsInt = 2
+	ModelStatusPresolveError         HighsInt = 3
+	ModelStatusSolveError            HighsInt = 4
+	ModelStatusPostsolveError        HighsInt = 5
+	ModelStatusModelEmpty            HighsInt = 6
+	ModelStatusOptimal               HighsInt = 7
+	ModelStatusInfeasible            HighsInt = 8
+	ModelStatusUnboundedOrInfeasible HighsInt = 9
+	ModelStatusUnbounded             HighsInt = 10
+	ModelStatusObjectiveBound        HighsInt = 11
+	ModelStatusObjectiveTarget       HighsInt = 12
+	ModelStatusTimeLimit             HighsInt = 13
+	ModelStatusIterationLimit        HighsInt = 14
+	ModelStatusUnknown               HighsInt = 15
+	ModelStatusSolutionLimit         HighsInt = 16
+	ModelStatusInterrupt             HighsInt = 17
+	ModelStatusMemoryLimit           HighsInt = 18
+	ModelStatusHighsInterrupt        HighsInt = 19
+)
+
+// Callback types (kHighsCallback* in highs_c_api.h v1.16.0).
+const (
+	CallbackLogging                  HighsInt = 0
+	CallbackSimplexInterrupt         HighsInt = 1
+	CallbackIpmInterrupt             HighsInt = 2
+	CallbackMipSolution              HighsInt = 3
+	CallbackMipImprovingSolution     HighsInt = 4
+	CallbackMipLogging               HighsInt = 5
+	CallbackMipInterrupt             HighsInt = 6
+	CallbackMipGetCutPool            HighsInt = 7
+	CallbackMipDefineLazyConstraints HighsInt = 8
+	CallbackMipUserSolution          HighsInt = 9
+	CallbackQpFirstFeasiblePoint     HighsInt = 10
+	CallbackQpInterrupt              HighsInt = 11
+)

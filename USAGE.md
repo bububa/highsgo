@@ -1,0 +1,230 @@
+# Usage Guide
+
+This guide covers practical usage patterns for `github.com/bububa/highsgo/highs`.
+
+---
+
+## 1. Loading `libhighs`
+
+### Automatic discovery + verified download (`AutoLoad`)
+
+`AutoLoad` searches explicit paths, the versioned cache directory (`<downloadPath>/highs-1.16.0`), and OS standard library paths. If no verified library is found, it downloads the pinned `Highs.Native` archive, extracts the platform library to a `0700` cache directory, verifies its SHA-256 before atomic install, and loads it.
+
+```go
+ctx := context.Background()
+
+// Uses os.UserCacheDir()/highsgo as the cache directory.
+lib, err := highs.AutoLoad(ctx, "")
+if err != nil {
+	return err
+}
+```
+
+### Air-gapped / explicit file (fail-closed)
+
+To load one exact pre-installed library without touching system directories or the network:
+
+```go
+lib, err := highs.AutoLoad(ctx, "",
+	highs.WithSearchPaths("/opt/vendor/highs/libhighs.dylib"),
+	highs.WithSkipSystemPaths(true),
+	highs.WithDisableDownload(true),
+)
+```
+
+Or call `highs.Load` directly with an explicit SHA-256 digest:
+
+```go
+lib, err := highs.Load("/opt/vendor/highs/libhighs.dylib", expectedSHA256)
+```
+
+### Custom mirror & HTTP client
+
+```go
+lib, err := highs.AutoLoad(ctx, "/var/cache/myapp/highs",
+	highs.WithDownloadBaseURL("https://artifacts.internal.example/nuget/highs.native"),
+	highs.WithHTTPClient(customHTTPClient),
+)
+```
+
+---
+
+## 2. Continuous LP (Minimization & Maximization)
+
+```go
+m, err := lib.NewModel()
+if err != nil {
+	return err
+}
+defer m.Close()
+
+if err := m.SetObjectiveSense(highs.Maximize); err != nil {
+	return err
+}
+
+// Maximize 5a + 4b subject to:
+//   a + b == 10
+//   2a + b <= 16
+//   0 <= a <= 10, 0 <= b <= 10
+a, err := m.AddContinuousVar(0, 10, 5)
+if err != nil {
+	return err
+}
+b, err := m.AddContinuousVar(0, 10, 4)
+if err != nil {
+	return err
+}
+
+cEq, err := m.AddEQ(10, highs.Term{Var: a, Coeff: 1}, highs.Term{Var: b, Coeff: 1})
+if err != nil {
+	return err
+}
+_, err = m.AddLE(16, highs.Term{Var: a, Coeff: 2}, highs.Term{Var: b, Coeff: 1})
+if err != nil {
+	return err
+}
+
+sol, err := m.Solve(ctx)
+if err != nil {
+	return err
+}
+if sol.IsOptimal() {
+	fmt.Printf("obj=%.2f a=%.2f b=%.2f eqDual=%.2f\n",
+		sol.Objective, sol.Value(a), sol.Value(b), sol.RowDual(cEq))
+}
+```
+
+Duplicate variables passed in a single `AddConstraint` / `AddLE` / `AddGE` / `AddEQ` call are merged deterministically by summing their coefficients before calling HiGHS.
+
+---
+
+## 3. Mixed-Integer Linear Programming (MILP)
+
+```go
+m, err := lib.NewModel(
+	highs.WithTimeLimit(5*time.Second),
+	highs.WithMIPRelGap(1e-4),
+	highs.WithRandomSeed(42),
+)
+if err != nil {
+	return err
+}
+defer m.Close()
+
+_ = m.SetObjectiveSense(highs.Maximize)
+
+// Binary activation y[i] and integer units q[i] linked by y[i] <= q[i] <= 8*y[i].
+y0, _ := m.AddBinaryVar(-2) // fixed activation cost 2
+q0, _ := m.AddIntVar(0, 8, 9)
+_, _ = m.AddGE(0, highs.Term{Var: q0, Coeff: 1}, highs.Term{Var: y0, Coeff: -1})
+_, _ = m.AddLE(0, highs.Term{Var: q0, Coeff: 1}, highs.Term{Var: y0, Coeff: -8})
+
+y1, _ := m.AddBinaryVar(-3)
+q1, _ := m.AddIntVar(0, 8, 10)
+_, _ = m.AddGE(0, highs.Term{Var: q1, Coeff: 1}, highs.Term{Var: y1, Coeff: -1})
+_, _ = m.AddLE(0, highs.Term{Var: q1, Coeff: 1}, highs.Term{Var: y1, Coeff: -8})
+
+// Budget: 5*q0 + 7*q1 <= 40
+_, _ = m.AddLE(40, highs.Term{Var: q0, Coeff: 5}, highs.Term{Var: q1, Coeff: 7})
+
+sol, err := m.Solve(ctx)
+if err != nil {
+	return err
+}
+fmt.Printf("status=%s obj=%.2f q0=%.0f q1=%.0f nodes=%d gap=%.4f\n",
+	sol.Status, sol.Objective, sol.Value(q0), sol.Value(q1),
+	sol.Info.MIPNodeCount, sol.Info.MIPGap)
+```
+
+---
+
+## 4. Convex Quadratic Programming (QP)
+
+HiGHS solves convex QPs minimizing `0.5 * x^T Q x + c^T x + offset`. Provide the lower-triangular part of `Q` in CSC format via `PassHessian` (or batch `PassModel`):
+
+```go
+m, err := lib.NewModel()
+if err != nil {
+	return err
+}
+defer m.Close()
+
+// Minimize x^2 + y^2 - 4x - 6y  (Q = diag(2, 2)) subject to x + y <= 4, x, y >= 0
+x, _ := m.AddContinuousVar(0, math.Inf(1), -4)
+y, _ := m.AddContinuousVar(0, math.Inf(1), -6)
+_, _ = m.AddLE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+
+err = m.PassHessian(highs.HessianSpec{
+	Dim:     2,
+	Format:  highs.HessianFormatTriangular,
+	Starts:  []int32{0, 1},
+	Indices: []int32{0, 1},
+	Values:  []float64{2, 2},
+})
+if err != nil {
+	return err
+}
+
+sol, err := m.Solve(ctx)
+if err != nil {
+	return err
+}
+fmt.Printf("obj=%.4f x=%.4f y=%.4f\n", sol.Objective, sol.Value(x), sol.Value(y))
+```
+
+---
+
+## 5. Context Deadlines, Cooperative Cancellation & Concurrency
+
+### Deadlines and cancellation
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+defer cancel()
+
+sol, err := m.Solve(ctx)
+if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+	// sol may still hold the best incumbent MIP solution found before interruption.
+	if sol != nil && sol.HasPrimalSolution() {
+		fmt.Printf("interrupted (%s) with incumbent obj=%.4f\n", sol.Status, sol.Objective)
+	}
+}
+```
+
+### Concurrent solves across goroutines
+
+`NewModel()` defaults to `threads = 1` and `output_flag = false` specifically so Go services can run many independent `*Model` instances concurrently across goroutines without thread oversubscription:
+
+```go
+var wg sync.WaitGroup
+for _, job := range jobs {
+	wg.Add(1)
+	go func(j Job) {
+		defer wg.Done()
+		m, err := lib.NewModel()
+		if err != nil {
+			return
+		}
+		defer m.Close()
+		// build & solve j independently
+	}(job)
+}
+wg.Wait()
+```
+
+---
+
+## 6. Inspecting Sentinel Errors
+
+All errors wrap exported sentinels with `%w`:
+
+- `highs.ErrUnsupportedPlatform` — target `GOOS/GOARCH` is not accepted
+- `highs.ErrUnsafeLibraryPath` — relative/NUL/UNC/non-regular or group/world-writable path
+- `highs.ErrChecksumMismatch` — SHA-256 mismatch or invalid hex digest
+- `highs.ErrMissingSymbol` — missing C API export in `libhighs`
+- `highs.ErrVersionMismatch` — version or `sizeof(HighsInt)` mismatch
+- `highs.ErrLibraryOpen` — OS dynamic loader failure
+- `highs.ErrLibraryNotFound` — no verified library found and download disabled
+- `highs.ErrInvalidInput` — invalid Go argument (`nil` context, `NaN`, out-of-range index, etc.)
+- `highs.ErrClosed` — method called on a closed `*Model`
+- `highs.ErrNativeCall` — underlying HiGHS C API returned `kHighsStatusError`

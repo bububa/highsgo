@@ -1,0 +1,195 @@
+package abi
+
+// API holds all bound HiGHS C API function pointers for a loaded libhighs instance.
+//
+// Ownership and lifetime conventions:
+//   - "owned handle": returned by Highs_create; caller must call Highs_destroy exactly once.
+//   - "borrowed ptr": pointer passed to C is only read/written for the duration of the call;
+//     caller must keep the backing Go slice/value alive across the call.
+//   - "borrowed static C string": returned const char* points to static storage inside libhighs;
+//     caller must copy via GoString and must never free it.
+//
+// Every field in API MUST be a func registered in (*API).symbols().
+// This invariant is enforced by TestSymbolsCoverEveryAPIField.
+type API struct {
+	// Version & ABI introspection.
+	// Version returns a borrowed static C string (e.g. "1.16.0").
+	Version func() *byte
+	// VersionMajor returns the major version number.
+	VersionMajor func() HighsInt
+	// VersionMinor returns the minor version number.
+	VersionMinor func() HighsInt
+	// VersionPatch returns the patch version number.
+	VersionPatch func() HighsInt
+	// GetSizeofHighsInt returns sizeof(HighsInt) in bytes for the loaded library.
+	// highs is a borrowed handle.
+	GetSizeofHighsInt func(highs uintptr) HighsInt
+	// GetInfinity returns HiGHS's internal infinity constant.
+	// highs is a borrowed handle.
+	GetInfinity func(highs uintptr) float64
+
+	// Instance lifecycle.
+	// Create allocates and returns an owned HiGHS instance handle (0 on OOM).
+	Create func() uintptr
+	// Destroy frees an owned HiGHS instance handle created by Create.
+	Destroy func(highs uintptr)
+	// Clear resets options and clears the model on a borrowed handle.
+	Clear func(highs uintptr) HighsInt
+	// ClearModel removes all variables and constraints on a borrowed handle.
+	ClearModel func(highs uintptr) HighsInt
+	// ClearSolver clears solution data on a borrowed handle.
+	ClearSolver func(highs uintptr) HighsInt
+
+	// Incremental & batch model construction.
+	// All array pointers are borrowed for the duration of the call.
+	AddCol    func(highs uintptr, cost, lower, upper float64, numNewNz HighsInt, index *HighsInt, value *float64) HighsInt
+	AddCols   func(highs uintptr, numNewCol HighsInt, costs, lower, upper *float64, numNewNz HighsInt, starts, index *HighsInt, value *float64) HighsInt
+	AddRow    func(highs uintptr, lower, upper float64, numNewNz HighsInt, index *HighsInt, value *float64) HighsInt
+	AddRows   func(highs uintptr, numNewRow HighsInt, lower, upper *float64, numNewNz HighsInt, starts, index *HighsInt, value *float64) HighsInt
+	PassModel func(
+		highs uintptr,
+		numCol, numRow, numNz, qNumNz, aFormat, qFormat, sense HighsInt,
+		offset float64,
+		colCost, colLower, colUpper, rowLower, rowUpper *float64,
+		aStart, aIndex *HighsInt, aValue *float64,
+		qStart, qIndex *HighsInt, qValue *float64,
+		integrality *HighsInt,
+	) HighsInt
+	PassHessian func(highs uintptr, dim, numNz, format HighsInt, start, index *HighsInt, value *float64) HighsInt
+
+	// Model modification.
+	// highs is a borrowed handle.
+	ChangeObjectiveSense  func(highs uintptr, sense HighsInt) HighsInt
+	ChangeObjectiveOffset func(highs uintptr, offset float64) HighsInt
+	ChangeColIntegrality  func(highs uintptr, col, integrality HighsInt) HighsInt
+	ChangeColCost         func(highs uintptr, col HighsInt, cost float64) HighsInt
+	ChangeColBounds       func(highs uintptr, col HighsInt, lower, upper float64) HighsInt
+	ChangeRowBounds       func(highs uintptr, row HighsInt, lower, upper float64) HighsInt
+	ChangeCoeff           func(highs uintptr, row, col HighsInt, value float64) HighsInt
+
+	// Model dimension queries.
+	// highs is a borrowed handle.
+	GetNumCol func(highs uintptr) HighsInt
+	GetNumRow func(highs uintptr) HighsInt
+	GetNumNz  func(highs uintptr) HighsInt
+
+	// Solver options.
+	// All option/value string pointers and output pointers are borrowed for the call.
+	SetBoolOptionValue   func(highs uintptr, option *byte, value HighsInt) HighsInt
+	SetIntOptionValue    func(highs uintptr, option *byte, value HighsInt) HighsInt
+	SetDoubleOptionValue func(highs uintptr, option *byte, value float64) HighsInt
+	SetStringOptionValue func(highs uintptr, option *byte, value *byte) HighsInt
+	GetBoolOptionValue   func(highs uintptr, option *byte, value *HighsInt) HighsInt
+	GetIntOptionValue    func(highs uintptr, option *byte, value *HighsInt) HighsInt
+	GetDoubleOptionValue func(highs uintptr, option *byte, value *float64) HighsInt
+	GetStringOptionValue func(highs uintptr, option *byte, value *byte) HighsInt
+
+	// Solving, clocks, and callbacks.
+	// ZeroAllClocks resets cumulative run clocks on a borrowed handle.
+	ZeroAllClocks func(highs uintptr) HighsInt
+	// Run optimizes the model on a borrowed handle.
+	Run func(highs uintptr) HighsInt
+	// SetCallback registers a process-lived C callback function pointer and opaque
+	// userCallbackData token (non-pointer integer ID) on a borrowed handle.
+	SetCallback   func(highs uintptr, userCallback, userCallbackData uintptr) HighsInt
+	StartCallback func(highs uintptr, callbackType HighsInt) HighsInt
+	StopCallback  func(highs uintptr, callbackType HighsInt) HighsInt
+
+	// Solution and solve info extraction.
+	// All output buffers and info name strings are borrowed for the duration of the call.
+	GetModelStatus     func(highs uintptr) HighsInt
+	GetObjectiveValue  func(highs uintptr) float64
+	GetSolution        func(highs uintptr, colValue, colDual, rowValue, rowDual *float64) HighsInt
+	GetRunTime         func(highs uintptr) float64
+	GetIntInfoValue    func(highs uintptr, info *byte, value *HighsInt) HighsInt
+	GetInt64InfoValue  func(highs uintptr, info *byte, value *int64) HighsInt
+	GetDoubleInfoValue func(highs uintptr, info *byte, value *float64) HighsInt
+}
+
+type symbolSpec struct {
+	name string
+	fptr any
+}
+
+func (a *API) symbols() []symbolSpec {
+	return []symbolSpec{
+		// Version & ABI
+		{name: "Highs_version", fptr: &a.Version},
+		{name: "Highs_versionMajor", fptr: &a.VersionMajor},
+		{name: "Highs_versionMinor", fptr: &a.VersionMinor},
+		{name: "Highs_versionPatch", fptr: &a.VersionPatch},
+		{name: "Highs_getSizeofHighsInt", fptr: &a.GetSizeofHighsInt},
+		{name: "Highs_getInfinity", fptr: &a.GetInfinity},
+
+		// Lifecycle
+		{name: "Highs_create", fptr: &a.Create},
+		{name: "Highs_destroy", fptr: &a.Destroy},
+		{name: "Highs_clear", fptr: &a.Clear},
+		{name: "Highs_clearModel", fptr: &a.ClearModel},
+		{name: "Highs_clearSolver", fptr: &a.ClearSolver},
+
+		// Model construction
+		{name: "Highs_addCol", fptr: &a.AddCol},
+		{name: "Highs_addCols", fptr: &a.AddCols},
+		{name: "Highs_addRow", fptr: &a.AddRow},
+		{name: "Highs_addRows", fptr: &a.AddRows},
+		{name: "Highs_passModel", fptr: &a.PassModel},
+		{name: "Highs_passHessian", fptr: &a.PassHessian},
+
+		// Model modification
+		{name: "Highs_changeObjectiveSense", fptr: &a.ChangeObjectiveSense},
+		{name: "Highs_changeObjectiveOffset", fptr: &a.ChangeObjectiveOffset},
+		{name: "Highs_changeColIntegrality", fptr: &a.ChangeColIntegrality},
+		{name: "Highs_changeColCost", fptr: &a.ChangeColCost},
+		{name: "Highs_changeColBounds", fptr: &a.ChangeColBounds},
+		{name: "Highs_changeRowBounds", fptr: &a.ChangeRowBounds},
+		{name: "Highs_changeCoeff", fptr: &a.ChangeCoeff},
+
+		// Model dimension queries
+		{name: "Highs_getNumCol", fptr: &a.GetNumCol},
+		{name: "Highs_getNumRow", fptr: &a.GetNumRow},
+		{name: "Highs_getNumNz", fptr: &a.GetNumNz},
+
+		// Options
+		{name: "Highs_setBoolOptionValue", fptr: &a.SetBoolOptionValue},
+		{name: "Highs_setIntOptionValue", fptr: &a.SetIntOptionValue},
+		{name: "Highs_setDoubleOptionValue", fptr: &a.SetDoubleOptionValue},
+		{name: "Highs_setStringOptionValue", fptr: &a.SetStringOptionValue},
+		{name: "Highs_getBoolOptionValue", fptr: &a.GetBoolOptionValue},
+		{name: "Highs_getIntOptionValue", fptr: &a.GetIntOptionValue},
+		{name: "Highs_getDoubleOptionValue", fptr: &a.GetDoubleOptionValue},
+		{name: "Highs_getStringOptionValue", fptr: &a.GetStringOptionValue},
+
+		// Solving, clocks, and callbacks
+		{name: "Highs_zeroAllClocks", fptr: &a.ZeroAllClocks},
+		{name: "Highs_run", fptr: &a.Run},
+		{name: "Highs_setCallback", fptr: &a.SetCallback},
+		{name: "Highs_startCallback", fptr: &a.StartCallback},
+		{name: "Highs_stopCallback", fptr: &a.StopCallback},
+
+		// Solution & info
+		{name: "Highs_getModelStatus", fptr: &a.GetModelStatus},
+		{name: "Highs_getObjectiveValue", fptr: &a.GetObjectiveValue},
+		{name: "Highs_getSolution", fptr: &a.GetSolution},
+		{name: "Highs_getRunTime", fptr: &a.GetRunTime},
+		{name: "Highs_getIntInfoValue", fptr: &a.GetIntInfoValue},
+		{name: "Highs_getInt64InfoValue", fptr: &a.GetInt64InfoValue},
+		{name: "Highs_getDoubleInfoValue", fptr: &a.GetDoubleInfoValue},
+	}
+}
+
+func (a *API) bindAll(handle uintptr) error {
+	specs := a.symbols()
+	addrs := make([]uintptr, len(specs))
+	for i, spec := range specs {
+		addr, err := lookupSymbol(handle, spec.name)
+		if err != nil {
+			return err
+		}
+		addrs[i] = addr
+	}
+	for i, spec := range specs {
+		registerFunc(spec.fptr, addrs[i])
+	}
+	return nil
+}
