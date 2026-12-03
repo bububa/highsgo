@@ -1308,3 +1308,255 @@ func TestNativeUserCallbacks(t *testing.T) {
 		}
 	})
 }
+
+type nativeDiagProductOracle struct {
+	diag []float64
+}
+
+func (o nativeDiagProductOracle) Product(x []float64) ([]float64, error) {
+	out := make([]float64, len(x))
+	for i := range x {
+		out[i] = o.diag[i] * x[i]
+	}
+	return out, nil
+}
+
+type nativeDiagFullOracle struct {
+	nativeDiagProductOracle
+}
+
+func (o nativeDiagFullOracle) Entry(i, j int) (float64, error) {
+	if i == j {
+		return o.diag[i], nil
+	}
+	return 0, nil
+}
+
+func (o nativeDiagFullOracle) Column(col int) ([]int32, []float64, error) {
+	return []int32{int32(col)}, []float64{o.diag[col]}, nil
+}
+
+func TestNativeRangingAndBasisOperations(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	// Minimize 2x + 3y s.t. x + y >= 4, x + 2y >= 6, x, y >= 0.
+	// Optimum: x = 2, y = 2, obj = 10. Both constraints tight, x & y basic.
+	x, _ := m.AddContinuousVar(0, math.Inf(1), 2)
+	y, _ := m.AddContinuousVar(0, math.Inf(1), 3)
+	_, _ = m.AddExprGE(highs.NewExpr().AddVar(x).AddVar(y), 4)
+	_, _ = m.AddExprGE(highs.NewExpr().Add(1, x).Add(2, y), 6)
+
+	sol, err := m.Solve(context.Background())
+	if err != nil || !sol.IsOptimal() {
+		t.Fatalf("Solve LP = (%+v, %v)", sol, err)
+	}
+	assertNear(t, "LP obj", sol.Objective, 10.0, 1e-6)
+
+	// Ranging: cost of x can move within [1.5, 3.0] without changing basis.
+	rng, err := m.Ranging()
+	if err != nil {
+		t.Fatalf("Ranging: %v", err)
+	}
+	assertNear(t, "x cost down", rng.ColCostDown.Value[x], 1.5, 1e-5)
+	assertNear(t, "x cost up", rng.ColCostUp.Value[x], 3.0, 1e-5)
+
+	// Basis matrix operations: B = [[1, 1], [1, 2]] (or column-permuted), B * [2, 2]^T = [4, 6]^T.
+	basicVars, err := m.BasicVariables()
+	if err != nil || len(basicVars) != 2 {
+		t.Fatalf("BasicVariables = (%v, %v)", basicVars, err)
+	}
+	solVec, err := m.BasisSolve([]float64{4, 6})
+	if err != nil || len(solVec.Values) != 2 {
+		t.Fatalf("BasisSolve = (%+v, %v)", solVec, err)
+	}
+	assertNear(t, "BasisSolve[0]", solVec.Values[0], 2.0, 1e-6)
+	assertNear(t, "BasisSolve[1]", solVec.Values[1], 2.0, 1e-6)
+
+	if _, err := m.BasisInverseRow(0); err != nil {
+		t.Fatalf("BasisInverseRow: %v", err)
+	}
+	if _, err := m.BasisInverseCol(0); err != nil {
+		t.Fatalf("BasisInverseCol: %v", err)
+	}
+	if _, err := m.BasisTransposeSolve([]float64{2, 3}); err != nil {
+		t.Fatalf("BasisTransposeSolve: %v", err)
+	}
+	if _, err := m.ReducedRow(0); err != nil {
+		t.Fatalf("ReducedRow: %v", err)
+	}
+	if _, err := m.ReducedColumn(0); err != nil {
+		t.Fatalf("ReducedColumn: %v", err)
+	}
+
+	// Scaling keeps optimum equivalent (doubling x column halves x value, same obj).
+	if err := m.ScaleVar(x, 2.0); err != nil {
+		t.Fatalf("ScaleVar: %v", err)
+	}
+	if err := m.ScaleConstraint(0, 0.5); err != nil {
+		t.Fatalf("ScaleConstraint: %v", err)
+	}
+	solScaled, err := m.Solve(context.Background())
+	if err != nil || !solScaled.IsOptimal() {
+		t.Fatalf("Solve scaled = (%+v, %v)", solScaled, err)
+	}
+	assertNear(t, "scaled obj", solScaled.Objective, 10.0, 1e-6)
+}
+
+func TestNativePresolvePostsolveCrossoverAndReadback(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	_ = m.SetObjectiveSense(highs.Maximize)
+	_ = m.SetObjectiveOffset(5.0)
+	x, _ := m.AddIntVar(0, 5, 3)
+	y, _ := m.AddContinuousVar(0, 5, 2)
+	_ = m.SetVarName(x, "x_int")
+	_ = m.SetVarName(y, "y_cont")
+	c1, _ := m.AddLE(7, highs.Term{Var: x, Coeff: 2}, highs.Term{Var: y, Coeff: 1})
+	_ = m.SetConstraintName(c1, "cap")
+
+	if s, err := m.ObjectiveSense(); err != nil || s != highs.Maximize {
+		t.Fatalf("ObjectiveSense = (%v, %v)", s, err)
+	}
+	if off, err := m.ObjectiveOffset(); err != nil || off != 5.0 {
+		t.Fatalf("ObjectiveOffset = (%v, %v)", off, err)
+	}
+	if vt, err := m.VarType(x); err != nil || vt != highs.Integer {
+		t.Fatalf("VarType(x) = (%v, %v)", vt, err)
+	}
+
+	modelSpec, err := m.Model(highs.MatrixFormatColwise)
+	if err != nil || len(modelSpec.ColCosts) != 2 || len(modelSpec.Integrality) != 2 || modelSpec.Integrality[0] != highs.Integer {
+		t.Fatalf("Model readback = (%+v, %v)", modelSpec, err)
+	}
+	lpSpec, err := m.LP(highs.MatrixFormatRowwise)
+	if err != nil || len(lpSpec.RowUppers) != 1 || lpSpec.RowUppers[0] != 7 {
+		t.Fatalf("LP readback = (%+v, %v)", lpSpec, err)
+	}
+
+	if err := m.Presolve(); err != nil {
+		t.Fatalf("Presolve: %v", err)
+	}
+	if _, err := m.PresolvedLP(highs.MatrixFormatColwise); err != nil {
+		t.Fatalf("PresolvedLP: %v", err)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil || !sol.IsOptimal() {
+		t.Fatalf("Solve MILP = (%+v, %v)", sol, err)
+	}
+	fixedLP, err := m.FixedLP(highs.MatrixFormatColwise)
+	if err != nil || len(fixedLP.ColLowers) != 2 {
+		t.Fatalf("FixedLP = (%+v, %v)", fixedLP, err)
+	}
+	// Integer var x must be fixed (lower == upper == optimal x) in FixedLP.
+	assertNear(t, "FixedLP x lower", fixedLP.ColLowers[0], sol.Value(x), 1e-6)
+	assertNear(t, "FixedLP x upper", fixedLP.ColUppers[0], sol.Value(x), 1e-6)
+
+	// Crossover on a continuous LP from primal solution produces valid basis.
+	mLP, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel LP crossover: %v", err)
+	}
+	defer mLP.Close()
+	a, _ := mLP.AddContinuousVar(0, math.Inf(1), 2)
+	b, _ := mLP.AddContinuousVar(0, math.Inf(1), 3)
+	_, _ = mLP.AddGE(4, highs.Term{Var: a, Coeff: 1}, highs.Term{Var: b, Coeff: 1})
+	_, _ = mLP.AddGE(6, highs.Term{Var: a, Coeff: 1}, highs.Term{Var: b, Coeff: 2})
+	if err := mLP.Crossover([]float64{2, 2}, nil, nil); err != nil {
+		t.Fatalf("Crossover: %v", err)
+	}
+	if basis, err := mLP.Basis(); err != nil || len(basis.ColStatus) != 2 {
+		t.Fatalf("Basis after Crossover = (%+v, %v)", basis, err)
+	}
+}
+
+func TestNativeHessianOracleQP(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	// Minimize 0.5 * (2*x^2 + 2*y^2) - 4*x - 6*y s.t. x + y <= 4, x, y >= 0.
+	// Optimum: x = 1.5, y = 2.5, obj = -12.5.
+	for _, tc := range []struct {
+		name   string
+		oracle highs.HessianOracle
+	}{
+		{"ProductOnly", nativeDiagProductOracle{diag: []float64{2, 2}}},
+		{"ProductEntryColumn", nativeDiagFullOracle{nativeDiagProductOracle{diag: []float64{2, 2}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := lib.NewModel()
+			if err != nil {
+				t.Fatalf("NewModel: %v", err)
+			}
+			defer m.Close()
+
+			x, _ := m.AddContinuousVar(0, math.Inf(1), -4)
+			y, _ := m.AddContinuousVar(0, math.Inf(1), -6)
+			_, _ = m.AddLE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+
+			if err := m.PassHessianOracle(2, tc.oracle); err != nil {
+				t.Fatalf("PassHessianOracle: %v", err)
+			}
+			if err := m.CheckHessianOracle(); err != nil {
+				t.Fatalf("CheckHessianOracle: %v", err)
+			}
+
+			sol, err := m.Solve(context.Background())
+			if err != nil || !sol.IsOptimal() {
+				t.Fatalf("Solve QP oracle = (%+v, %v)", sol, err)
+			}
+			assertNear(t, "QP oracle obj", sol.Objective, -12.5, 1e-5)
+			assertNear(t, "QP oracle x", sol.Value(x), 1.5, 1e-5)
+			assertNear(t, "QP oracle y", sol.Value(y), 2.5, 1e-5)
+		})
+	}
+}
+
+func TestNativeOptionIntrospectionAndGitHash(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	if lib.GitHash() == "" {
+		t.Fatal("expected non-empty Library.GitHash()")
+	}
+
+	m, err := lib.NewModel(highs.WithTimeLimit(12 * time.Second))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	n, err := m.NumOptions()
+	if err != nil || n <= 10 {
+		t.Fatalf("NumOptions = (%d, %v), want > 10", n, err)
+	}
+	if ot, err := m.OptionType("time_limit"); err != nil || ot != highs.OptionTypeDouble {
+		t.Fatalf("OptionType(time_limit) = (%v, %v)", ot, err)
+	}
+	if bv, err := m.BoolOptionValues("output_flag"); err != nil || bv.Current || !bv.Default {
+		t.Fatalf("BoolOptionValues(output_flag) = (%+v, %v)", bv, err)
+	}
+	if iv, err := m.IntOptionValues("threads"); err != nil || iv.Current != 1 {
+		t.Fatalf("IntOptionValues(threads) = (%+v, %v)", iv, err)
+	}
+	if dv, err := m.DoubleOptionValues("time_limit"); err != nil || math.Abs(dv.Current-12.0) > 1e-9 {
+		t.Fatalf("DoubleOptionValues(time_limit) = (%+v, %v)", dv, err)
+	}
+	if sv, err := m.StringOptionValues("presolve"); err != nil || sv.Default == "" {
+		t.Fatalf("StringOptionValues(presolve) = (%+v, %v)", sv, err)
+	}
+
+	if err := m.ResetOptions(); err != nil {
+		t.Fatalf("ResetOptions: %v", err)
+	}
+	if dv, err := m.DoubleOptionValues("time_limit"); err != nil || dv.Current != dv.Default {
+		t.Fatalf("after ResetOptions time_limit = %+v, want Current == Default", dv)
+	}
+}

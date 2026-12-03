@@ -44,6 +44,17 @@ func (s Sense) toABI() (abi.HighsInt, bool) {
 	}
 }
 
+func senseFromABI(s abi.HighsInt) Sense {
+	switch s {
+	case abi.ObjSenseMinimize:
+		return Minimize
+	case abi.ObjSenseMaximize:
+		return Maximize
+	default:
+		return SenseUnknown
+	}
+}
+
 // VarType specifies the integrality domain of a decision variable.
 // The zero value is Continuous.
 type VarType int
@@ -87,6 +98,21 @@ func (v VarType) toABI() (abi.HighsInt, bool) {
 		return abi.VarTypeImplicitInteger, true
 	default:
 		return 0, false
+	}
+}
+
+func varTypeFromABI(v abi.HighsInt) VarType {
+	switch v {
+	case abi.VarTypeInteger:
+		return Integer
+	case abi.VarTypeSemiContinuous:
+		return SemiContinuous
+	case abi.VarTypeSemiInteger:
+		return SemiInteger
+	case abi.VarTypeImplicitInteger:
+		return ImplicitInteger
+	default:
+		return Continuous
 	}
 }
 
@@ -831,3 +857,118 @@ type CallbackEvent struct {
 //
 // action is valid only for the duration of the callback invocation.
 type CallbackFunc func(event CallbackEvent, action *CallbackAction)
+
+// OptionType identifies the value type of a HiGHS solver option.
+type OptionType int
+
+const (
+	OptionTypeUnknown OptionType = iota
+	OptionTypeBool
+	OptionTypeInt
+	OptionTypeDouble
+	OptionTypeString
+)
+
+func (o OptionType) String() string {
+	switch o {
+	case OptionTypeBool:
+		return "Bool"
+	case OptionTypeInt:
+		return "Int"
+	case OptionTypeDouble:
+		return "Double"
+	case OptionTypeString:
+		return "String"
+	default:
+		return "Unknown"
+	}
+}
+
+func optionTypeFromABI(v abi.HighsInt) OptionType {
+	switch v {
+	case abi.OptionTypeBool:
+		return OptionTypeBool
+	case abi.OptionTypeInt:
+		return OptionTypeInt
+	case abi.OptionTypeDouble:
+		return OptionTypeDouble
+	case abi.OptionTypeString:
+		return OptionTypeString
+	default:
+		return OptionTypeUnknown
+	}
+}
+
+// BoolOptionInfo reports the current and default values of a boolean option.
+type BoolOptionInfo struct {
+	Current bool
+	Default bool
+}
+
+// IntOptionInfo reports the current, minimum, maximum, and default values of an integer option.
+type IntOptionInfo struct {
+	Current int
+	Min     int
+	Max     int
+	Default int
+}
+
+// DoubleOptionInfo reports the current, minimum, maximum, and default values of a float option.
+type DoubleOptionInfo struct {
+	Current float64
+	Min     float64
+	Max     float64
+	Default float64
+}
+
+// StringOptionInfo reports the current and default values of a string option.
+type StringOptionInfo struct {
+	Current string
+	Default string
+}
+
+// RangingBound holds one direction (up or down) of LP sensitivity ranging data.
+type RangingBound struct {
+	Value     []float64
+	Objective []float64
+	InVar     []int32
+	OutVar    []int32
+}
+
+// RangingResult holds Go-owned LP cost and bound sensitivity ranging arrays
+// returned by Model.Ranging.
+type RangingResult struct {
+	ColCostUp    RangingBound
+	ColCostDown  RangingBound
+	ColBoundUp   RangingBound
+	ColBoundDown RangingBound
+	RowBoundUp   RangingBound
+	RowBoundDown RangingBound
+}
+
+// SparseVector holds both the dense vector values and the nonzero indices
+// returned by simplex basis linear-algebra routines.
+type SparseVector struct {
+	Values  []float64
+	Indices []int32
+}
+
+// HessianOracle provides matrix-vector products Q*x on demand for convex QP
+// optimization (0.5 * x^T Q x) without materializing Q explicitly.
+type HessianOracle interface {
+	// Product computes Q * x for a length-dim input vector x and returns a
+	// length-dim output vector.
+	Product(x []float64) ([]float64, error)
+}
+
+// HessianEntryOracle is an optional fast-path interface a HessianOracle may
+// implement to return individual entries Q[i, j] directly.
+type HessianEntryOracle interface {
+	Entry(i, j int) (float64, error)
+}
+
+// HessianColumnOracle is an optional fast-path interface a HessianOracle may
+// implement to return packed nonzero entries of column col of Q directly.
+type HessianColumnOracle interface {
+	Column(col int) (indices []int32, values []float64, err error)
+}

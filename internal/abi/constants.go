@@ -160,3 +160,10 @@ const (
 	CallbackDataOutMipSolution           = "mip_solution"
 	CallbackDataOutQpSolution            = "qp_solution"
 )
+
+// Hessian oracle call types (kHighsHessianOracleCallType* in highs_c_api.h v1.16.0).
+const (
+	HessianOracleCallTypeEntry   HighsInt = 0
+	HessianOracleCallTypeColumn  HighsInt = 1
+	HessianOracleCallTypeProduct HighsInt = 2
+)

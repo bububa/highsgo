@@ -19,3 +19,22 @@ func CallbackTrampolinePtr() uintptr { return 0 }
 func RegisterCallback(CallbackHandler) (uintptr, func()) {
 	return 0, func() {}
 }
+
+// HessianOracleHandler receives dispatched HighsCHessianFunctionType calls.
+type HessianOracleHandler func(
+	callType HighsInt,
+	xNumEntries *HighsInt,
+	xIndex *HighsInt,
+	xValue *float64,
+	hessianXNumEntries *HighsInt,
+	hessianXIndex *HighsInt,
+	hessianXValue *float64,
+) HighsInt
+
+// HessianOracleTrampolinePtr returns 0 on unsupported platforms.
+func HessianOracleTrampolinePtr() uintptr { return 0 }
+
+// RegisterHessianOracle returns a no-op registration on unsupported platforms.
+func RegisterHessianOracle(HessianOracleHandler) (uintptr, func()) {
+	return 0, func() {}
+}

@@ -343,6 +343,160 @@ func (m *Model) GetOptionString(name string) (string, error) {
 	return abi.GoStringFromBuffer(buf), nil
 }
 
+// ResetOptions resets all solver options on the model back to HiGHS defaults.
+func (m *Model) ResetOptions() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if rc := m.api.ResetOptions(m.handle); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_resetOptions failed", ErrNativeCall)
+	}
+	m.hasTimeLimit = false
+	m.timeLimit = 0
+	return nil
+}
+
+// NumOptions returns the total number of solver options supported by HiGHS.
+func (m *Model) NumOptions() (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, ErrClosed
+	}
+	return int(m.api.GetNumOptions(m.handle)), nil
+}
+
+// OptionType returns the value type expected by option name.
+func (m *Model) OptionType(name string) (OptionType, error) {
+	cname, err := validateOptionName(name)
+	if err != nil {
+		return OptionTypeUnknown, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return OptionTypeUnknown, ErrClosed
+	}
+
+	var out abi.HighsInt
+	rc := m.api.GetOptionType(m.handle, &cname[0], &out)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return OptionTypeUnknown, fmt.Errorf("%w: Highs_getOptionType(%q) failed", ErrNativeCall, name)
+	}
+	return optionTypeFromABI(out), nil
+}
+
+// BoolOptionValues returns the current and default values of a boolean option.
+func (m *Model) BoolOptionValues(name string) (BoolOptionInfo, error) {
+	cname, err := validateOptionName(name)
+	if err != nil {
+		return BoolOptionInfo{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return BoolOptionInfo{}, ErrClosed
+	}
+
+	var cur, def abi.HighsInt
+	rc := m.api.GetBoolOptionValues(m.handle, &cname[0], &cur, &def)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return BoolOptionInfo{}, fmt.Errorf("%w: Highs_getBoolOptionValues(%q) failed", ErrNativeCall, name)
+	}
+	return BoolOptionInfo{
+		Current: cur != 0,
+		Default: def != 0,
+	}, nil
+}
+
+// IntOptionValues returns the current, min, max, and default values of an integer option.
+func (m *Model) IntOptionValues(name string) (IntOptionInfo, error) {
+	cname, err := validateOptionName(name)
+	if err != nil {
+		return IntOptionInfo{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return IntOptionInfo{}, ErrClosed
+	}
+
+	var cur, minV, maxV, def abi.HighsInt
+	rc := m.api.GetIntOptionValues(m.handle, &cname[0], &cur, &minV, &maxV, &def)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return IntOptionInfo{}, fmt.Errorf("%w: Highs_getIntOptionValues(%q) failed", ErrNativeCall, name)
+	}
+	return IntOptionInfo{
+		Current: int(cur),
+		Min:     int(minV),
+		Max:     int(maxV),
+		Default: int(def),
+	}, nil
+}
+
+// DoubleOptionValues returns the current, min, max, and default values of a float option.
+func (m *Model) DoubleOptionValues(name string) (DoubleOptionInfo, error) {
+	cname, err := validateOptionName(name)
+	if err != nil {
+		return DoubleOptionInfo{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return DoubleOptionInfo{}, ErrClosed
+	}
+
+	var cur, minV, maxV, def float64
+	rc := m.api.GetDoubleOptionValues(m.handle, &cname[0], &cur, &minV, &maxV, &def)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return DoubleOptionInfo{}, fmt.Errorf("%w: Highs_getDoubleOptionValues(%q) failed", ErrNativeCall, name)
+	}
+	return DoubleOptionInfo{
+		Current: cur,
+		Min:     minV,
+		Max:     maxV,
+		Default: def,
+	}, nil
+}
+
+// StringOptionValues returns the current and default values of a string option.
+func (m *Model) StringOptionValues(name string) (StringOptionInfo, error) {
+	cname, err := validateOptionName(name)
+	if err != nil {
+		return StringOptionInfo{}, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return StringOptionInfo{}, ErrClosed
+	}
+
+	curBuf := make([]byte, abi.MaxStringLength)
+	defBuf := make([]byte, abi.MaxStringLength)
+	rc := m.api.GetStringOptionValues(m.handle, &cname[0], &curBuf[0], &defBuf[0])
+	runtime.KeepAlive(cname)
+	runtime.KeepAlive(curBuf)
+	runtime.KeepAlive(defBuf)
+	if rc == abi.StatusError {
+		return StringOptionInfo{}, fmt.Errorf("%w: Highs_getStringOptionValues(%q) failed", ErrNativeCall, name)
+	}
+	return StringOptionInfo{
+		Current: abi.GoStringFromBuffer(curBuf),
+		Default: abi.GoStringFromBuffer(defBuf),
+	}, nil
+}
+
 func validateOptionName(name string) ([]byte, error) {
 	if name == "" {
 		return nil, fmt.Errorf("%w: empty option name", ErrInvalidInput)

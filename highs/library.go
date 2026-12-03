@@ -14,6 +14,7 @@ type Library struct {
 	api     *abi.API
 	path    string
 	version string
+	gitHash string
 }
 
 // PinnedVersion returns the HiGHS version pinned by this release of highsgo.
@@ -34,15 +35,22 @@ func Load(path, wantSHA256 string) (*Library, error) {
 
 func newLibraryFromAPI(api *abi.API, path string) *Library {
 	ver := abi.PinnedVersion
-	if api != nil && api.Version != nil {
-		if s := abi.GoString(api.Version()); s != "" {
-			ver = s
+	var gitHash string
+	if api != nil {
+		if api.Version != nil {
+			if s := abi.GoString(api.Version()); s != "" {
+				ver = s
+			}
+		}
+		if api.GitHash != nil {
+			gitHash = abi.GoString(api.GitHash())
 		}
 	}
 	return &Library{
 		api:     api,
 		path:    path,
 		version: ver,
+		gitHash: gitHash,
 	}
 }
 
@@ -52,6 +60,14 @@ func (l *Library) Version() string {
 		return ""
 	}
 	return l.version
+}
+
+// GitHash returns the upstream HiGHS build git hash reported by libhighs.
+func (l *Library) GitHash() string {
+	if l == nil {
+		return ""
+	}
+	return l.gitHash
 }
 
 // Path returns the canonical symlink-resolved filesystem path of the loaded library.

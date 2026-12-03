@@ -371,7 +371,83 @@ err := m.SetCallback(func(ev highs.CallbackEvent, action *highs.CallbackAction) 
 
 ---
 
-## 12. Inspecting Sentinel Errors
+## 12. Linear Expression Builder (`LinExpr`)
+
+Build readable linear constraints with constant terms shifted automatically to the constraint bounds (no external dependencies):
+
+```go
+// Express: 2*x - y + 5 <= 12  (internally shifted to 2*x - y <= 7)
+expr := highs.NewExpr().Add(2, x).Sub(1, y).AddConst(5)
+_, err := m.AddExprLE(expr, 12)
+```
+
+---
+
+## 13. Sensitivity Analysis (Ranging) & Simplex Basis Operations
+
+After solving an LP to optimality with a valid simplex basis:
+
+```go
+ranging, err := m.Ranging()
+if err == nil {
+	fmt.Printf("x cost range: [%.4f, %.4f]\n",
+		ranging.ColCostDown.Value[x], ranging.ColCostUp.Value[x])
+}
+
+basicVars, _ := m.BasicVariables()
+solB, _ := m.BasisSolve([]float64{4, 6})
+invRow, _ := m.BasisInverseRow(0)
+_, _, _ = basicVars, solB, invRow
+```
+
+---
+
+## 14. Matrix-Free QP Hessian Oracle (v1.16.0)
+
+Supply matrix-vector products `Q*x` dynamically without materializing a dense/sparse Hessian matrix. Implement `HessianOracle` (and optionally `HessianEntryOracle` / `HessianColumnOracle` for faster element/column queries):
+
+```go
+type diagOracle struct{ diag []float64 }
+
+func (o diagOracle) Product(x []float64) ([]float64, error) {
+	out := make([]float64, len(o.diag))
+	for i, d := range o.diag {
+		out[i] = d * x[i]
+	}
+	return out, nil
+}
+
+if err := m.PassHessianOracle(2, diagOracle{diag: []float64{2, 2}}); err != nil {
+	return err
+}
+if err := m.CheckHessianOracle(); err != nil {
+	return err
+}
+sol, err := m.Solve(ctx)
+```
+
+---
+
+## 15. Presolve / Postsolve, Model Readback & Option Introspection
+
+```go
+// Inspect presolved LP or read back the complete model spec.
+_ = m.Presolve()
+presolved, _ := m.PresolvedLP()
+fullSpec, _ := m.Model()
+_, _ = presolved, fullSpec
+
+// Inspect option metadata, reset all options to defaults, or query HiGHS git hash.
+fmt.Println("libhighs git hash:", lib.GitHash())
+info, _ := m.DoubleOptionValues("time_limit")
+fmt.Printf("time_limit current=%.2f default=%.2f range=[%.2f, %.2f]\n",
+	info.Current, info.Default, info.Min, info.Max)
+_ = m.ResetOptions()
+```
+
+---
+
+## 16. Inspecting Sentinel Errors
 
 All errors wrap exported sentinels with `%w`:
 

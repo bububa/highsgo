@@ -93,6 +93,17 @@ type fakeModelState struct {
 	cbSparseIdx    []abi.HighsInt
 	cbSparseVal    []float64
 	cbRepairCalls  int
+
+	// P2 mock state
+	resetOptCount    int
+	presolveCount    int
+	postsolveCount   int
+	crossoverCount   int
+	scaleColCalls    int
+	scaleRowCalls    int
+	oracleDim        abi.HighsInt
+	oracleToken      uintptr
+	checkOracleCount int
 }
 
 type fakeBackend struct {
@@ -100,6 +111,7 @@ type fakeBackend struct {
 	nextID                 uintptr
 	models                 map[uintptr]*fakeModelState
 	verBuf                 []byte
+	gitHashBuf             []byte
 	api                    *abi.API
 	resetSchedulerCalls    int
 	resetSchedulerBlocking abi.HighsInt
@@ -107,8 +119,9 @@ type fakeBackend struct {
 
 func newFakeBackend() *fakeBackend {
 	b := &fakeBackend{
-		models: make(map[uintptr]*fakeModelState),
-		verBuf: append([]byte(abi.PinnedVersion), 0),
+		models:     make(map[uintptr]*fakeModelState),
+		verBuf:     append([]byte(abi.PinnedVersion), 0),
+		gitHashBuf: append([]byte("f3f113d23"), 0),
 	}
 	get := func(h uintptr) *fakeModelState {
 		b.mu.Lock()
@@ -121,6 +134,7 @@ func newFakeBackend() *fakeBackend {
 		VersionMajor: func() abi.HighsInt { return abi.PinnedMajor },
 		VersionMinor: func() abi.HighsInt { return abi.PinnedMinor },
 		VersionPatch: func() abi.HighsInt { return abi.PinnedPatch },
+		GitHash:      func() *byte { return &b.gitHashBuf[0] },
 		GetSizeofHighsInt: func(uintptr) abi.HighsInt {
 			return abi.ExpectedSizeofHighsInt
 		},
@@ -1003,6 +1017,238 @@ func newFakeBackend() *fakeBackend {
 			}
 			return abi.StatusOK
 		},
+		ResetOptions: func(h uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.resetOptCount++
+			return abi.StatusOK
+		},
+		GetNumOptions: func(uintptr) abi.HighsInt { return 42 },
+		GetOptionType: func(h uintptr, option *byte, optType *abi.HighsInt) abi.HighsInt {
+			switch abi.GoString(option) {
+			case "output_flag":
+				*optType = abi.OptionTypeBool
+			case "threads":
+				*optType = abi.OptionTypeInt
+			case "time_limit":
+				*optType = abi.OptionTypeDouble
+			case "presolve":
+				*optType = abi.OptionTypeString
+			default:
+				return abi.StatusError
+			}
+			return abi.StatusOK
+		},
+		GetBoolOptionValues: func(h uintptr, option *byte, cur, def *abi.HighsInt) abi.HighsInt {
+			*cur, *def = 0, 1
+			return abi.StatusOK
+		},
+		GetIntOptionValues: func(h uintptr, option *byte, cur, minV, maxV, def *abi.HighsInt) abi.HighsInt {
+			*cur, *minV, *maxV, *def = 1, 0, 64, 0
+			return abi.StatusOK
+		},
+		GetDoubleOptionValues: func(h uintptr, option *byte, cur, minV, maxV, def *float64) abi.HighsInt {
+			*cur, *minV, *maxV, *def = 10, 0, math.Inf(1), math.Inf(1)
+			return abi.StatusOK
+		},
+		GetStringOptionValues: func(h uintptr, option *byte, cur, def *byte) abi.HighsInt {
+			copy(unsafe.Slice(cur, abi.MaxStringLength), "on\x00")
+			copy(unsafe.Slice(def, abi.MaxStringLength), "choose\x00")
+			return abi.StatusOK
+		},
+		GetRanging: func(h uintptr,
+			ccuV, ccuO *float64, ccuI, ccuOut *abi.HighsInt,
+			ccdV, ccdO *float64, ccdI, ccdOut *abi.HighsInt,
+			cbuV, cbuO *float64, cbuI, cbuOut *abi.HighsInt,
+			cbdV, cbdO *float64, cbdI, cbdOut *abi.HighsInt,
+			rbuV, rbuO *float64, rbuI, rbuOut *abi.HighsInt,
+			rbdV, rbdO *float64, rbdI, rbdOut *abi.HighsInt,
+		) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if len(st.cols) > 0 && ccuV != nil {
+				unsafe.Slice(ccuV, len(st.cols))[0] = 5.0
+			}
+			if len(st.rows) > 0 && rbuV != nil {
+				unsafe.Slice(rbuV, len(st.rows))[0] = 10.0
+			}
+			return abi.StatusOK
+		},
+		Presolve: func(h uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.presolveCount++
+			return abi.StatusOK
+		},
+		Postsolve: func(h uintptr, colVal, colDual, rowDual *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.postsolveCount++
+			return abi.StatusOK
+		},
+		Crossover: func(h uintptr, numCol, numRow abi.HighsInt, colVal, colDual, rowDual *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.crossoverCount++
+			return abi.StatusOK
+		},
+		ScaleCol: func(h uintptr, col abi.HighsInt, factor float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.scaleColCalls++
+			return abi.StatusOK
+		},
+		ScaleRow: func(h uintptr, row abi.HighsInt, factor float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.scaleRowCalls++
+			return abi.StatusOK
+		},
+		GetObjectiveSense: func(h uintptr, sense *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*sense = st.sense
+			return abi.StatusOK
+		},
+		GetObjectiveOffset: func(h uintptr, offset *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*offset = st.offset
+			return abi.StatusOK
+		},
+		GetColIntegrality: func(h uintptr, col abi.HighsInt, integrality *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*integrality = st.cols[col].varType
+			return abi.StatusOK
+		},
+		GetHessianNumNz:    func(uintptr) abi.HighsInt { return 0 },
+		GetPresolvedNumCol: func(h uintptr) abi.HighsInt { return abi.HighsInt(len(get(h).cols)) },
+		GetPresolvedNumRow: func(h uintptr) abi.HighsInt { return abi.HighsInt(len(get(h).rows)) },
+		GetPresolvedNumNz:  func(uintptr) abi.HighsInt { return 0 },
+		GetPresolvedColName: func(h uintptr, col abi.HighsInt, name *byte) abi.HighsInt {
+			copy(unsafe.Slice(name, abi.MaxStringLength), "pcol0\x00")
+			return abi.StatusOK
+		},
+		GetPresolvedRowName: func(h uintptr, row abi.HighsInt, name *byte) abi.HighsInt {
+			copy(unsafe.Slice(name, abi.MaxStringLength), "prow0\x00")
+			return abi.StatusOK
+		},
+		GetModel: func(h uintptr, aFmt, qFmt abi.HighsInt, nc, nr, nnz, qnnz, sense *abi.HighsInt, off, cc, cl, cu, rl, ru *float64, as, ai *abi.HighsInt, av *float64, qs, qi *abi.HighsInt, qv *float64, integ *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*nc = abi.HighsInt(len(st.cols))
+			*nr = abi.HighsInt(len(st.rows))
+			*nnz = 0
+			*qnnz = 0
+			*sense = st.sense
+			*off = st.offset
+			return abi.StatusOK
+		},
+		GetLp: func(h uintptr, aFmt abi.HighsInt, nc, nr, nnz, sense *abi.HighsInt, off, cc, cl, cu, rl, ru *float64, as, ai *abi.HighsInt, av *float64, integ *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*nc = abi.HighsInt(len(st.cols))
+			*nr = abi.HighsInt(len(st.rows))
+			*nnz = 0
+			*sense = st.sense
+			*off = st.offset
+			return abi.StatusOK
+		},
+		GetPresolvedLp: func(h uintptr, aFmt abi.HighsInt, nc, nr, nnz, sense *abi.HighsInt, off, cc, cl, cu, rl, ru *float64, as, ai *abi.HighsInt, av *float64, integ *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*nc = abi.HighsInt(len(st.cols))
+			*nr = abi.HighsInt(len(st.rows))
+			*nnz = 0
+			*sense = st.sense
+			*off = st.offset
+			return abi.StatusOK
+		},
+		GetFixedLp: func(h uintptr, aFmt abi.HighsInt, nc, nr, nnz, sense *abi.HighsInt, off, cc, cl, cu, rl, ru *float64, as, ai *abi.HighsInt, av *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*nc = abi.HighsInt(len(st.cols))
+			*nr = abi.HighsInt(len(st.rows))
+			*nnz = 0
+			*sense = st.sense
+			*off = st.offset
+			return abi.StatusOK
+		},
+		GetBasicVariables: func(h uintptr, bv *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if len(st.rows) > 0 && bv != nil {
+				unsafe.Slice(bv, len(st.rows))[0] = 0
+			}
+			return abi.StatusOK
+		},
+		GetBasisInverseRow: func(h uintptr, row abi.HighsInt, vec *float64, nz, idx *abi.HighsInt) abi.HighsInt {
+			*nz = 1
+			unsafe.Slice(vec, 1)[0] = 1.0
+			unsafe.Slice(idx, 1)[0] = 0
+			return abi.StatusOK
+		},
+		GetBasisInverseCol: func(h uintptr, col abi.HighsInt, vec *float64, nz, idx *abi.HighsInt) abi.HighsInt {
+			*nz = 1
+			unsafe.Slice(vec, 1)[0] = 1.0
+			unsafe.Slice(idx, 1)[0] = 0
+			return abi.StatusOK
+		},
+		GetBasisSolve: func(h uintptr, rhs, vec *float64, nz, idx *abi.HighsInt) abi.HighsInt {
+			*nz = 1
+			unsafe.Slice(vec, 1)[0] = unsafe.Slice(rhs, 1)[0]
+			unsafe.Slice(idx, 1)[0] = 0
+			return abi.StatusOK
+		},
+		GetBasisTransposeSolve: func(h uintptr, rhs, vec *float64, nz, idx *abi.HighsInt) abi.HighsInt {
+			*nz = 1
+			unsafe.Slice(vec, 1)[0] = unsafe.Slice(rhs, 1)[0]
+			unsafe.Slice(idx, 1)[0] = 0
+			return abi.StatusOK
+		},
+		GetReducedRow: func(h uintptr, row abi.HighsInt, vec *float64, nz, idx *abi.HighsInt) abi.HighsInt {
+			*nz = 1
+			unsafe.Slice(vec, 1)[0] = 2.0
+			unsafe.Slice(idx, 1)[0] = 0
+			return abi.StatusOK
+		},
+		GetReducedColumn: func(h uintptr, col abi.HighsInt, vec *float64, nz, idx *abi.HighsInt) abi.HighsInt {
+			*nz = 1
+			unsafe.Slice(vec, 1)[0] = 3.0
+			unsafe.Slice(idx, 1)[0] = 0
+			return abi.StatusOK
+		},
+		PassHessianOracle: func(h uintptr, dim abi.HighsInt, cbPtr, token uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.oracleDim = dim
+			st.oracleToken = token
+			return abi.StatusOK
+		},
+		CheckHessianOracle: func(h uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.checkOracleCount++
+			return abi.StatusOK
+		},
 	}
 	return b
 }
@@ -1697,5 +1943,150 @@ func TestModelMockUserCallbacksAndPanicRecovery(t *testing.T) {
 	}
 	if err := m.ClearCallback(); err != nil {
 		t.Fatalf("ClearCallback: %v", err)
+	}
+}
+
+type mockDiagOracle struct {
+	diag float64
+}
+
+func (o mockDiagOracle) Product(x []float64) ([]float64, error) {
+	out := make([]float64, len(x))
+	for i, v := range x {
+		out[i] = o.diag * v
+	}
+	return out, nil
+}
+
+func TestModelMockP2AdvancedOptionsOracleAndLinExpr(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+	if lib.GitHash() != "f3f113d23" {
+		t.Fatalf("GitHash = %q, want f3f113d23", lib.GitHash())
+	}
+
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddIntVar(0, 10, 1)
+	y, _ := m.AddContinuousVar(0, 10, 2)
+	// LinExpr test: 2*x - y + 3 <= 8 -> 2*x - y <= 5.
+	expr := NewExpr().Add(2, x).Sub(1, y).AddConst(3)
+	c, err := m.AddExprLE(expr, 8)
+	if err != nil {
+		t.Fatalf("AddExprLE: %v", err)
+	}
+	st := b.models[m.handle]
+	if len(st.rows) != 1 || st.rows[0].upper != 5.0 {
+		t.Fatalf("AddExprLE shifted upper = %v, want 5.0", st.rows[0].upper)
+	}
+
+	// Option introspection & reset.
+	if n, err := m.NumOptions(); err != nil || n != 42 {
+		t.Fatalf("NumOptions = (%d, %v), want (42, nil)", n, err)
+	}
+	if ot, err := m.OptionType("time_limit"); err != nil || ot != OptionTypeDouble {
+		t.Fatalf("OptionType(time_limit) = (%v, %v)", ot, err)
+	}
+	if bv, err := m.BoolOptionValues("output_flag"); err != nil || bv.Current || !bv.Default {
+		t.Fatalf("BoolOptionValues = (%+v, %v)", bv, err)
+	}
+	if iv, err := m.IntOptionValues("threads"); err != nil || iv.Max != 64 {
+		t.Fatalf("IntOptionValues = (%+v, %v)", iv, err)
+	}
+	if dv, err := m.DoubleOptionValues("time_limit"); err != nil || dv.Current != 10 {
+		t.Fatalf("DoubleOptionValues = (%+v, %v)", dv, err)
+	}
+	if sv, err := m.StringOptionValues("presolve"); err != nil || sv.Current != "on" || sv.Default != "choose" {
+		t.Fatalf("StringOptionValues = (%+v, %v)", sv, err)
+	}
+	if err := m.ResetOptions(); err != nil || st.resetOptCount != 1 {
+		t.Fatalf("ResetOptions = (%v, count=%d)", err, st.resetOptCount)
+	}
+
+	// Ranging, Presolve/Postsolve/Crossover, Scaling, Readback, Basis algebra.
+	rng, err := m.Ranging()
+	if err != nil || rng.ColCostUp.Value[0] != 5.0 || rng.RowBoundUp.Value[0] != 10.0 {
+		t.Fatalf("Ranging = (%+v, %v)", rng, err)
+	}
+	if err := m.Presolve(); err != nil || st.presolveCount != 1 {
+		t.Fatalf("Presolve = (%v, %d)", err, st.presolveCount)
+	}
+	if err := m.Postsolve([]float64{1, 2}, nil, nil); err != nil || st.postsolveCount != 1 {
+		t.Fatalf("Postsolve = (%v, %d)", err, st.postsolveCount)
+	}
+	if err := m.Crossover([]float64{1, 2}, nil, nil); err != nil || st.crossoverCount != 1 {
+		t.Fatalf("Crossover = (%v, %d)", err, st.crossoverCount)
+	}
+	if err := m.ScaleVar(x, 0); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ScaleVar(0) err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.ScaleVar(x, 2); err != nil || st.scaleColCalls != 1 {
+		t.Fatalf("ScaleVar = (%v, %d)", err, st.scaleColCalls)
+	}
+	if err := m.ScaleConstraint(c, 3); err != nil || st.scaleRowCalls != 1 {
+		t.Fatalf("ScaleConstraint = (%v, %d)", err, st.scaleRowCalls)
+	}
+	if s, err := m.ObjectiveSense(); err != nil || s != Minimize {
+		t.Fatalf("ObjectiveSense = (%v, %v)", s, err)
+	}
+	if vt, err := m.VarType(x); err != nil || vt != Integer {
+		t.Fatalf("VarType = (%v, %v)", vt, err)
+	}
+	if spec, err := m.Model(MatrixFormatColwise); err != nil || len(spec.ColCosts) != 2 {
+		t.Fatalf("Model readback = (%+v, %v)", spec, err)
+	}
+	if spec, err := m.LP(MatrixFormatRowwise); err != nil || len(spec.ColCosts) != 2 {
+		t.Fatalf("LP readback = (%+v, %v)", spec, err)
+	}
+	if spec, err := m.PresolvedLP(MatrixFormatColwise); err != nil || len(spec.ColCosts) != 2 {
+		t.Fatalf("PresolvedLP readback = (%+v, %v)", spec, err)
+	}
+	if name, err := m.PresolvedVarName(0); err != nil || name != "pcol0" {
+		t.Fatalf("PresolvedVarName = (%q, %v)", name, err)
+	}
+	if name, err := m.PresolvedConstraintName(0); err != nil || name != "prow0" {
+		t.Fatalf("PresolvedConstraintName = (%q, %v)", name, err)
+	}
+	if spec, err := m.FixedLP(MatrixFormatColwise); err != nil || len(spec.ColCosts) != 2 {
+		t.Fatalf("FixedLP readback = (%+v, %v)", spec, err)
+	}
+	if bv, err := m.BasicVariables(); err != nil || len(bv) != 1 {
+		t.Fatalf("BasicVariables = (%v, %v)", bv, err)
+	}
+	if sv, err := m.BasisInverseRow(0); err != nil || sv.Values[0] != 1.0 {
+		t.Fatalf("BasisInverseRow = (%+v, %v)", sv, err)
+	}
+	if sv, err := m.BasisInverseCol(0); err != nil || sv.Values[0] != 1.0 {
+		t.Fatalf("BasisInverseCol = (%+v, %v)", sv, err)
+	}
+	if sv, err := m.BasisSolve([]float64{7}); err != nil || sv.Values[0] != 7.0 {
+		t.Fatalf("BasisSolve = (%+v, %v)", sv, err)
+	}
+	if sv, err := m.BasisTransposeSolve([]float64{9}); err != nil || sv.Values[0] != 9.0 {
+		t.Fatalf("BasisTransposeSolve = (%+v, %v)", sv, err)
+	}
+	if sv, err := m.ReducedRow(0); err != nil || sv.Values[0] != 2.0 {
+		t.Fatalf("ReducedRow = (%+v, %v)", sv, err)
+	}
+	if sv, err := m.ReducedColumn(0); err != nil || sv.Values[0] != 3.0 {
+		t.Fatalf("ReducedColumn = (%+v, %v)", sv, err)
+	}
+
+	// Hessian oracle validation & lifecycle.
+	if err := m.PassHessianOracle(0, mockDiagOracle{2}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("dim=0 err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.PassHessianOracle(2, nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nil oracle err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.PassHessianOracle(2, mockDiagOracle{2}); err != nil || st.oracleDim != 2 || st.oracleToken == 0 {
+		t.Fatalf("PassHessianOracle = (%v, dim=%d, tok=%d)", err, st.oracleDim, st.oracleToken)
+	}
+	if err := m.CheckHessianOracle(); err != nil || st.checkOracleCount != 1 {
+		t.Fatalf("CheckHessianOracle = (%v, %d)", err, st.checkOracleCount)
 	}
 }

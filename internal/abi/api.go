@@ -23,6 +23,8 @@ type API struct {
 	VersionMinor func() HighsInt
 	// VersionPatch returns the patch version number.
 	VersionPatch func() HighsInt
+	// GitHash returns a borrowed static C string containing the HiGHS build git hash.
+	GitHash func() *byte
 	// GetSizeofHighsInt returns sizeof(HighsInt) in bytes for the loaded library.
 	// highs is a borrowed handle.
 	GetSizeofHighsInt func(highs uintptr) HighsInt
@@ -165,6 +167,64 @@ type API struct {
 	GetIntInfoValue    func(highs uintptr, info *byte, value *HighsInt) HighsInt
 	GetInt64InfoValue  func(highs uintptr, info *byte, value *int64) HighsInt
 	GetDoubleInfoValue func(highs uintptr, info *byte, value *float64) HighsInt
+
+	// Option introspection and reset.
+	// Note: Highs_getOptionName is intentionally omitted because upstream allocates
+	// with malloc() inside libhighs without exporting a matching free() helper.
+	ResetOptions          func(highs uintptr) HighsInt
+	GetNumOptions         func(highs uintptr) HighsInt
+	GetOptionType         func(highs uintptr, option *byte, optType *HighsInt) HighsInt
+	GetBoolOptionValues   func(highs uintptr, option *byte, curVal, defVal *HighsInt) HighsInt
+	GetIntOptionValues    func(highs uintptr, option *byte, curVal, minVal, maxVal, defVal *HighsInt) HighsInt
+	GetDoubleOptionValues func(highs uintptr, option *byte, curVal, minVal, maxVal, defVal *float64) HighsInt
+	GetStringOptionValues func(highs uintptr, option *byte, curVal, defVal *byte) HighsInt
+
+	// Sensitivity analysis (ranging). All 24 output array pointers are borrowed.
+	GetRanging func(
+		highs uintptr,
+		colCostUpVal, colCostUpObj *float64, colCostUpIn, colCostUpOut *HighsInt,
+		colCostDnVal, colCostDnObj *float64, colCostDnIn, colCostDnOut *HighsInt,
+		colBndUpVal, colBndUpObj *float64, colBndUpIn, colBndUpOut *HighsInt,
+		colBndDnVal, colBndDnObj *float64, colBndDnIn, colBndDnOut *HighsInt,
+		rowBndUpVal, rowBndUpObj *float64, rowBndUpIn, rowBndUpOut *HighsInt,
+		rowBndDnVal, rowBndDnObj *float64, rowBndDnIn, rowBndDnOut *HighsInt,
+	) HighsInt
+
+	// Presolve, postsolve, crossover, and scaling.
+	Presolve  func(highs uintptr) HighsInt
+	Postsolve func(highs uintptr, colValue, colDual, rowDual *float64) HighsInt
+	Crossover func(highs uintptr, numCol, numRow HighsInt, colValue, colDual, rowDual *float64) HighsInt
+	ScaleCol  func(highs uintptr, col HighsInt, scaleVal float64) HighsInt
+	ScaleRow  func(highs uintptr, row HighsInt, scaleVal float64) HighsInt
+
+	// Model, presolved LP, and fixed LP readback.
+	GetObjectiveSense   func(highs uintptr, sense *HighsInt) HighsInt
+	GetObjectiveOffset  func(highs uintptr, offset *float64) HighsInt
+	GetColIntegrality   func(highs uintptr, col HighsInt, integrality *HighsInt) HighsInt
+	GetHessianNumNz     func(highs uintptr) HighsInt
+	GetPresolvedNumCol  func(highs uintptr) HighsInt
+	GetPresolvedNumRow  func(highs uintptr) HighsInt
+	GetPresolvedNumNz   func(highs uintptr) HighsInt
+	GetPresolvedColName func(highs uintptr, col HighsInt, name *byte) HighsInt
+	GetPresolvedRowName func(highs uintptr, row HighsInt, name *byte) HighsInt
+	GetModel            func(highs uintptr, aFormat, qFormat HighsInt, numCol, numRow, numNz, qNumNz, sense *HighsInt, offset, colCost, colLower, colUpper, rowLower, rowUpper *float64, aStart, aIndex *HighsInt, aValue *float64, qStart, qIndex *HighsInt, qValue *float64, integrality *HighsInt) HighsInt
+	GetLp               func(highs uintptr, aFormat HighsInt, numCol, numRow, numNz, sense *HighsInt, offset, colCost, colLower, colUpper, rowLower, rowUpper *float64, aStart, aIndex *HighsInt, aValue *float64, integrality *HighsInt) HighsInt
+	GetPresolvedLp      func(highs uintptr, aFormat HighsInt, numCol, numRow, numNz, sense *HighsInt, offset, colCost, colLower, colUpper, rowLower, rowUpper *float64, aStart, aIndex *HighsInt, aValue *float64, integrality *HighsInt) HighsInt
+	GetFixedLp          func(highs uintptr, aFormat HighsInt, numCol, numRow, numNz, sense *HighsInt, offset, colCost, colLower, colUpper, rowLower, rowUpper *float64, aStart, aIndex *HighsInt, aValue *float64) HighsInt
+
+	// Simplex basis matrix linear algebra.
+	GetBasicVariables      func(highs uintptr, basicVariables *HighsInt) HighsInt
+	GetBasisInverseRow     func(highs uintptr, row HighsInt, rowVec *float64, rowNumNz, rowIdx *HighsInt) HighsInt
+	GetBasisInverseCol     func(highs uintptr, col HighsInt, colVec *float64, colNumNz, colIdx *HighsInt) HighsInt
+	GetBasisSolve          func(highs uintptr, rhs, solVec *float64, solNumNz, solIdx *HighsInt) HighsInt
+	GetBasisTransposeSolve func(highs uintptr, rhs, solVec *float64, solNumNz, solIdx *HighsInt) HighsInt
+	GetReducedRow          func(highs uintptr, row HighsInt, rowVec *float64, rowNumNz, rowIdx *HighsInt) HighsInt
+	GetReducedColumn       func(highs uintptr, col HighsInt, colVec *float64, colNumNz, colIdx *HighsInt) HighsInt
+
+	// QP Hessian oracle (v1.16.0).
+	// oracleCall is the process-wide trampoline pointer; oracleData is an opaque non-pointer token.
+	PassHessianOracle  func(highs uintptr, dim HighsInt, oracleCall, oracleData uintptr) HighsInt
+	CheckHessianOracle func(highs uintptr) HighsInt
 }
 
 type symbolSpec struct {
@@ -179,6 +239,7 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_versionMajor", fptr: &a.VersionMajor},
 		{name: "Highs_versionMinor", fptr: &a.VersionMinor},
 		{name: "Highs_versionPatch", fptr: &a.VersionPatch},
+		{name: "Highs_githash", fptr: &a.GitHash},
 		{name: "Highs_getSizeofHighsInt", fptr: &a.GetSizeofHighsInt},
 		{name: "Highs_getInfinity", fptr: &a.GetInfinity},
 
@@ -287,6 +348,53 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_getIntInfoValue", fptr: &a.GetIntInfoValue},
 		{name: "Highs_getInt64InfoValue", fptr: &a.GetInt64InfoValue},
 		{name: "Highs_getDoubleInfoValue", fptr: &a.GetDoubleInfoValue},
+
+		// Option introspection & reset
+		{name: "Highs_resetOptions", fptr: &a.ResetOptions},
+		{name: "Highs_getNumOptions", fptr: &a.GetNumOptions},
+		{name: "Highs_getOptionType", fptr: &a.GetOptionType},
+		{name: "Highs_getBoolOptionValues", fptr: &a.GetBoolOptionValues},
+		{name: "Highs_getIntOptionValues", fptr: &a.GetIntOptionValues},
+		{name: "Highs_getDoubleOptionValues", fptr: &a.GetDoubleOptionValues},
+		{name: "Highs_getStringOptionValues", fptr: &a.GetStringOptionValues},
+
+		// Sensitivity analysis (ranging)
+		{name: "Highs_getRanging", fptr: &a.GetRanging},
+
+		// Presolve, postsolve, crossover & scaling
+		{name: "Highs_presolve", fptr: &a.Presolve},
+		{name: "Highs_postsolve", fptr: &a.Postsolve},
+		{name: "Highs_crossover", fptr: &a.Crossover},
+		{name: "Highs_scaleCol", fptr: &a.ScaleCol},
+		{name: "Highs_scaleRow", fptr: &a.ScaleRow},
+
+		// Model & presolved LP readback
+		{name: "Highs_getObjectiveSense", fptr: &a.GetObjectiveSense},
+		{name: "Highs_getObjectiveOffset", fptr: &a.GetObjectiveOffset},
+		{name: "Highs_getColIntegrality", fptr: &a.GetColIntegrality},
+		{name: "Highs_getHessianNumNz", fptr: &a.GetHessianNumNz},
+		{name: "Highs_getPresolvedNumCol", fptr: &a.GetPresolvedNumCol},
+		{name: "Highs_getPresolvedNumRow", fptr: &a.GetPresolvedNumRow},
+		{name: "Highs_getPresolvedNumNz", fptr: &a.GetPresolvedNumNz},
+		{name: "Highs_getPresolvedColName", fptr: &a.GetPresolvedColName},
+		{name: "Highs_getPresolvedRowName", fptr: &a.GetPresolvedRowName},
+		{name: "Highs_getModel", fptr: &a.GetModel},
+		{name: "Highs_getLp", fptr: &a.GetLp},
+		{name: "Highs_getPresolvedLp", fptr: &a.GetPresolvedLp},
+		{name: "Highs_getFixedLp", fptr: &a.GetFixedLp},
+
+		// Simplex basis linear algebra
+		{name: "Highs_getBasicVariables", fptr: &a.GetBasicVariables},
+		{name: "Highs_getBasisInverseRow", fptr: &a.GetBasisInverseRow},
+		{name: "Highs_getBasisInverseCol", fptr: &a.GetBasisInverseCol},
+		{name: "Highs_getBasisSolve", fptr: &a.GetBasisSolve},
+		{name: "Highs_getBasisTransposeSolve", fptr: &a.GetBasisTransposeSolve},
+		{name: "Highs_getReducedRow", fptr: &a.GetReducedRow},
+		{name: "Highs_getReducedColumn", fptr: &a.GetReducedColumn},
+
+		// QP Hessian oracle
+		{name: "Highs_passHessianOracle", fptr: &a.PassHessianOracle},
+		{name: "Highs_checkHessianOracle", fptr: &a.CheckHessianOracle},
 	}
 }
 

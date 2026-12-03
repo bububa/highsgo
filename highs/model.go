@@ -19,15 +19,23 @@ import (
 type Model struct {
 	noCopy noCopy
 
-	mu                sync.Mutex
-	api               *abi.API
-	handle            uintptr
-	closed            bool
-	inf               float64
-	hasTimeLimit      bool
-	timeLimit         float64
-	userCallback      CallbackFunc
-	userCallbackTypes []CallbackType
+	mu                      sync.Mutex
+	api                     *abi.API
+	handle                  uintptr
+	closed                  bool
+	inf                     float64
+	hasTimeLimit            bool
+	timeLimit               float64
+	userCallback            CallbackFunc
+	userCallbackTypes       []CallbackType
+	hessianOracleUnregister func()
+}
+
+func (m *Model) clearHessianOracleLocked() {
+	if m.hessianOracleUnregister != nil {
+		m.hessianOracleUnregister()
+		m.hessianOracleUnregister = nil
+	}
 }
 
 // Close destroys the underlying native HiGHS instance. Close is idempotent.
@@ -46,6 +54,7 @@ func (m *Model) Close() error {
 		m.api.Destroy(m.handle)
 	}
 	m.handle = 0
+	m.clearHessianOracleLocked()
 	return nil
 }
 
@@ -69,6 +78,7 @@ func (m *Model) ClearModel() error {
 	if rc := m.api.ClearModel(m.handle); rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_clearModel failed", ErrNativeCall)
 	}
+	m.clearHessianOracleLocked()
 	return nil
 }
 
@@ -98,6 +108,7 @@ func (m *Model) ReleaseMemory() error {
 	if rc := m.api.ReleaseMemory(m.handle); rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_releaseMemory failed", ErrNativeCall)
 	}
+	m.clearHessianOracleLocked()
 	return nil
 }
 
@@ -891,6 +902,7 @@ func (m *Model) PassHessian(spec HessianSpec) error {
 	if rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_passHessian failed", ErrNativeCall)
 	}
+	m.clearHessianOracleLocked()
 	return nil
 }
 
@@ -1075,6 +1087,7 @@ func (m *Model) PassModel(spec ModelSpec) error {
 	if rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_passModel failed", ErrNativeCall)
 	}
+	m.clearHessianOracleLocked()
 	return nil
 }
 

@@ -5,7 +5,7 @@
 `github.com/bububa/highsgo` is split into two packages with a strict boundary:
 
 - **`internal/abi`**:
-  - Owns the `github.com/ebitengine/purego` dependency, platform dynamic-library loading (`dlopen`/`dlsym` on Unix, `LoadLibrary`/`GetProcAddress` on Windows — never `dlclose`/`FreeLibrary`), path & permission checks (`perms_*.go`), SHA-256 verification, version and `HighsInt` width verification (`load.go`), pinned artifact manifest (`manifest.go`), platform acceptance gate (`platform_accepted.go`), C API constants (`constants.go`), full function pointer table (`api.go`), and the single process-wide interrupt callback trampoline (`callback_purego.go`).
+  - Owns the `github.com/ebitengine/purego` dependency, platform dynamic-library loading (`dlopen`/`dlsym` on Unix, `LoadLibrary`/`GetProcAddress` on Windows — never `dlclose`/`FreeLibrary`), path & permission checks (`perms_*.go`), SHA-256 verification, version and `HighsInt` width verification (`load.go`), pinned artifact manifest (`manifest.go`), platform acceptance gate (`platform_accepted.go`), C API constants (`constants.go`), full function pointer table (`api.go`), and the two single-slot process-wide callback trampolines (`callback_purego.go`).
   - `TestSymbolsCoverEveryAPIField` uses reflection to enforce that every field of `abi.API` is a `func` registered in `(*API).symbols()`.
 - **`highs`**:
   - Provides the public, idiomatic Go API (`Library`, `AutoLoad`, `Model`, `Solution`, typed enums, sentinel errors, options, and cooperative context cancellation).
@@ -18,6 +18,8 @@
 - `Highs_version()` returns `"1.16.0"` (without a leading `"v"`), matching `Highs_versionMajor()==1`, `Highs_versionMinor()==16`, `Highs_versionPatch()==0`.
 - Starting in HiGHS v1.16.0, `Highs_getSolution` returns `kHighsStatusError` (`-1`) when no primal solution exists (such as infeasible or unbounded models) and leaves output arrays untouched. `Model.Solve` checks both `Highs_getSolution`'s return code and `primal_solution_status` / `dual_solution_status` before exposing slices.
 - `Model.Solve` calls `Highs_zeroAllClocks` before `Highs_run` so cumulative solver clocks from previous solves do not prematurely trip `time_limit`.
+- **Two-slot process-wide callback trampolines (`internal/abi/callback_purego.go`)**: Because `purego.NewCallback` draws from a fixed process-wide table, `highsgo` allocates at most two trampolines via `sync.Once` — one shared by `Highs_setCallback` (cooperative cancellation + user callbacks) and one shared by `Highs_passHessianOracle`. Both dispatch by opaque integer tokens (`uintptr`) stored in Go-side registries, never passing raw Go pointers across FFI.
+- **Intentional omission of `Highs_getOptionName`**: Upstream HiGHS v1.16.0 allocates the returned string via `malloc()` inside `libhighs` without exporting a matching `Highs_free()`. Freeing across C runtime heaps is unsafe on Windows static-CRT `highs.dll`, so `Highs_getOptionName` is deliberately omitted while all other option introspection APIs (`NumOptions`, `OptionType`, `*OptionValues`, `ResetOptions`) are supported.
 
 ---
 
