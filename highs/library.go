@@ -63,6 +63,8 @@ func (l *Library) Version() string {
 }
 
 // GitHash returns the upstream HiGHS build git hash reported by libhighs.
+// It may return an empty string if the native library was compiled without git
+// metadata (for example, the official Highs.Native Linux shared libraries).
 func (l *Library) GitHash() string {
 	if l == nil {
 		return ""

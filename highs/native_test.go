@@ -1523,8 +1523,12 @@ func TestNativeHessianOracleQP(t *testing.T) {
 
 func TestNativeOptionIntrospectionAndGitHash(t *testing.T) {
 	lib := loadNativeLibrary(t)
-	if lib.GitHash() == "" {
-		t.Fatal("expected non-empty Library.GitHash()")
+	// Official Highs.Native 1.16.0 Linux builds omit git metadata and return "".
+	t.Logf("Library.GitHash() = %q", lib.GitHash())
+	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
+		if lib.GitHash() == "" {
+			t.Fatal("expected non-empty Library.GitHash() on darwin/windows")
+		}
 	}
 
 	m, err := lib.NewModel(highs.WithTimeLimit(12 * time.Second))
