@@ -972,3 +972,58 @@ type HessianEntryOracle interface {
 type HessianColumnOracle interface {
 	Column(col int) (indices []int32, values []float64, err error)
 }
+
+// InfoType identifies the numeric type of a HiGHS solver info metric.
+type InfoType int
+
+const (
+	InfoTypeUnknown InfoType = iota
+	InfoTypeInt
+	InfoTypeInt64
+	InfoTypeDouble
+)
+
+func (t InfoType) String() string {
+	switch t {
+	case InfoTypeInt:
+		return "Int"
+	case InfoTypeInt64:
+		return "Int64"
+	case InfoTypeDouble:
+		return "Double"
+	default:
+		return "Unknown"
+	}
+}
+
+func infoTypeFromABI(v abi.HighsInt) InfoType {
+	switch v {
+	case abi.InfoTypeInt:
+		return InfoTypeInt
+	case abi.InfoTypeInt64:
+		return InfoTypeInt64
+	case abi.InfoTypeDouble:
+		return InfoTypeDouble
+	default:
+		return InfoTypeUnknown
+	}
+}
+
+// VarsData holds Go-owned variable attributes and column-wise constraint matrix
+// entries returned by Model.VarsByRange or Model.VarsBySet.
+type VarsData struct {
+	Vars   []Var
+	Costs  []float64
+	Lowers []float64
+	Uppers []float64
+	A      SparseMatrix // MatrixFormatColwise; row indices in A.Indices
+}
+
+// ConstraintsData holds Go-owned constraint bounds and row-wise constraint
+// matrix entries returned by Model.ConstraintsByRange or Model.ConstraintsBySet.
+type ConstraintsData struct {
+	Constraints []Constraint
+	Lowers      []float64
+	Uppers      []float64
+	A           SparseMatrix // MatrixFormatRowwise; column indices in A.Indices
+}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strconv"
 	"time"
 
 	"github.com/bububa/highsgo/internal/abi"
@@ -252,6 +253,42 @@ func (m *Model) SetOptionString(name, value string) error {
 		return fmt.Errorf("%w: SetStringOptionValue(%q) failed", ErrNativeCall, name)
 	}
 	return nil
+}
+
+// SetOptionValue sets any HiGHS option by parsing value according to the
+// option's declared OptionType (bool, int, float64, or string).
+//
+// This avoids HiGHS's deprecated C Highs_setOptionValue entry point while
+// supporting convenient string-based configuration from CLI flags or config files.
+func (m *Model) SetOptionValue(name, value string) error {
+	ot, err := m.OptionType(name)
+	if err != nil {
+		return err
+	}
+	switch ot {
+	case OptionTypeBool:
+		b, err := strconv.ParseBool(value)
+		if err != nil {
+			return fmt.Errorf("%w: option %q expects bool, got %q", ErrInvalidInput, name, value)
+		}
+		return m.SetOptionBool(name, b)
+	case OptionTypeInt:
+		v, err := strconv.Atoi(value)
+		if err != nil {
+			return fmt.Errorf("%w: option %q expects int, got %q", ErrInvalidInput, name, value)
+		}
+		return m.SetOptionInt(name, v)
+	case OptionTypeDouble:
+		v, err := strconv.ParseFloat(value, 64)
+		if err != nil {
+			return fmt.Errorf("%w: option %q expects float, got %q", ErrInvalidInput, name, value)
+		}
+		return m.SetOptionFloat(name, v)
+	case OptionTypeString:
+		return m.SetOptionString(name, value)
+	default:
+		return fmt.Errorf("%w: unknown option type for %q", ErrNativeCall, name)
+	}
 }
 
 // GetOptionBool reads a boolean HiGHS option by name.

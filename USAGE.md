@@ -431,17 +431,24 @@ sol, err := m.Solve(ctx)
 ## 15. Presolve / Postsolve, Model Readback & Option Introspection
 
 ```go
-// Inspect presolved LP or read back the complete model spec.
+// Inspect presolved LP, partial slices, IIS sub-LP, or full model spec.
+_ = m.EnsureColwise()
 _ = m.Presolve()
 presolved, _ := m.PresolvedLP()
+subsetVars, _ := m.VarsByRange(x, y)
+subsetRows, _ := m.ConstraintsBySet(c1)
+iisLP, _ := m.IISLP(highs.MatrixFormatColwise)
 fullSpec, _ := m.Model()
-_, _ = presolved, fullSpec
+_, _, _, _, _ = presolved, subsetVars, subsetRows, iisLP, fullSpec
 
-// Inspect option metadata, reset all options to defaults, or query HiGHS git hash.
+// Inspect option/info metadata, set options from strings, reset defaults, or query HiGHS git hash.
 fmt.Println("libhighs git hash:", lib.GitHash())
+_ = m.SetOptionValue("time_limit", "15.5")
 info, _ := m.DoubleOptionValues("time_limit")
 fmt.Printf("time_limit current=%.2f default=%.2f range=[%.2f, %.2f]\n",
 	info.Current, info.Default, info.Min, info.Max)
+simplexIters, _ := m.InfoInt("simplex_iteration_count")
+fmt.Println("simplex iterations:", simplexIters)
 _ = m.ResetOptions()
 ```
 

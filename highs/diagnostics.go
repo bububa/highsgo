@@ -87,6 +87,91 @@ func (m *Model) IIS() (*IISResult, error) {
 	return res, nil
 }
 
+// IISLP returns a Go-owned ModelSpec representing the Irreducible Infeasibility
+// Subsystem (IIS) LP computed by a prior Model.IIS() call.
+//
+// aFormat must be MatrixFormatColwise or MatrixFormatRowwise. If no IIS LP is
+// populated, an empty ModelSpec is returned.
+func (m *Model) IISLP(aFormat MatrixFormat) (*ModelSpec, error) {
+	aFmt, ok := aFormat.toABI()
+	if !ok {
+		return nil, fmt.Errorf("%w: invalid matrix format %v", ErrInvalidInput, aFormat)
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+
+	// Pass 1: probe exact dimensions (Highs_getHighsLpData NULL-checks all arrays).
+	var outCol, outRow, outNz, outSense abi.HighsInt
+	var outOffset float64
+	rc := m.api.GetIisLp(
+		m.handle, aFmt,
+		&outCol, &outRow, &outNz, &outSense, &outOffset,
+		nil, nil, nil, nil, nil,
+		nil, nil, nil, nil,
+	)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getIisLp size probe failed", ErrNativeCall)
+	}
+
+	numCol := int(outCol)
+	numRow := int(outRow)
+	numNz := int(outNz)
+	if numCol < 0 {
+		numCol = 0
+	}
+	if numRow < 0 {
+		numRow = 0
+	}
+	if numNz < 0 {
+		numNz = 0
+	}
+	if numCol == 0 && numRow == 0 {
+		return &ModelSpec{
+			Sense:  senseFromABI(outSense),
+			Offset: outOffset,
+			A:      SparseMatrix{Format: aFormat},
+		}, nil
+	}
+
+	// Pass 2: populate exact Go-owned slices.
+	spec, _ := allocModelSpec(aFormat, numCol, numRow, numNz)
+	integrality := make([]abi.HighsInt, numCol)
+	rc = m.api.GetIisLp(
+		m.handle, aFmt,
+		&outCol, &outRow, &outNz, &outSense, &outOffset,
+		float64SlicePtr(spec.ColCosts),
+		float64SlicePtr(spec.ColLowers),
+		float64SlicePtr(spec.ColUppers),
+		float64SlicePtr(spec.RowLowers),
+		float64SlicePtr(spec.RowUppers),
+		int32SlicePtr(spec.A.Starts),
+		int32SlicePtr(spec.A.Indices),
+		float64SlicePtr(spec.A.Values),
+		int32SlicePtr(integrality),
+	)
+	runtime.KeepAlive(spec.ColCosts)
+	runtime.KeepAlive(spec.ColLowers)
+	runtime.KeepAlive(spec.ColUppers)
+	runtime.KeepAlive(spec.RowLowers)
+	runtime.KeepAlive(spec.RowUppers)
+	runtime.KeepAlive(spec.A.Starts)
+	runtime.KeepAlive(spec.A.Indices)
+	runtime.KeepAlive(spec.A.Values)
+	runtime.KeepAlive(integrality)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getIisLp failed", ErrNativeCall)
+	}
+
+	spec.Sense = senseFromABI(outSense)
+	spec.Offset = outOffset
+	spec.Integrality = convertIntegrality(integrality)
+	return spec, nil
+}
+
 // FeasibilityRelaxation solves a weighted minimum-infeasibility relaxation of
 // the model according to spec and returns the Go-owned *Solution.
 //

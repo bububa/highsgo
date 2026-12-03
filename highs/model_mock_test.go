@@ -104,6 +104,10 @@ type fakeModelState struct {
 	oracleDim        abi.HighsInt
 	oracleToken      uintptr
 	checkOracleCount int
+
+	// P3 mock state
+	ensureColwiseCount int
+	ensureRowwiseCount int
 }
 
 type fakeBackend struct {
@@ -1249,6 +1253,207 @@ func newFakeBackend() *fakeBackend {
 			st.checkOracleCount++
 			return abi.StatusOK
 		},
+		GetIisLp: func(h uintptr, aFmt abi.HighsInt, nc, nr, nnz, sense *abi.HighsInt, off, cc, cl, cu, rl, ru *float64, as, ai *abi.HighsInt, av *float64, integ *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			nCol := len(st.iisColIdx)
+			nRow := len(st.iisRowIdx)
+			*nc = abi.HighsInt(nCol)
+			*nr = abi.HighsInt(nRow)
+			*nnz = 0
+			if nCol > 0 && nRow > 0 {
+				*nnz = 1
+			}
+			*sense = st.sense
+			*off = st.offset
+			if nCol > 0 && cc != nil {
+				ccSlice := unsafe.Slice(cc, nCol)
+				clSlice := unsafe.Slice(cl, nCol)
+				cuSlice := unsafe.Slice(cu, nCol)
+				for i, cIdx := range st.iisColIdx {
+					ccSlice[i] = st.cols[cIdx].cost
+					clSlice[i] = st.cols[cIdx].lower
+					cuSlice[i] = st.cols[cIdx].upper
+				}
+			}
+			if nRow > 0 && rl != nil {
+				rlSlice := unsafe.Slice(rl, nRow)
+				ruSlice := unsafe.Slice(ru, nRow)
+				for i, rIdx := range st.iisRowIdx {
+					rlSlice[i] = st.rows[rIdx].lower
+					ruSlice[i] = st.rows[rIdx].upper
+				}
+			}
+			if *nnz > 0 && as != nil && ai != nil && av != nil {
+				unsafe.Slice(as, 1)[0] = 0
+				unsafe.Slice(ai, 1)[0] = 0
+				unsafe.Slice(av, 1)[0] = 1.0
+			}
+			return abi.StatusOK
+		},
+		GetColsByRange: func(h uintptr, fromCol, toCol abi.HighsInt, nc *abi.HighsInt, costs, lowers, uppers *float64, nnz, mStart, mIdx *abi.HighsInt, mVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			count := int(toCol-fromCol) + 1
+			*nc = abi.HighsInt(count)
+			cSlice := unsafe.Slice(costs, count)
+			lSlice := unsafe.Slice(lowers, count)
+			uSlice := unsafe.Slice(uppers, count)
+			var nzIdx []abi.HighsInt
+			var nzVal []float64
+			starts := make([]abi.HighsInt, count)
+			for i := 0; i < count; i++ {
+				col := fromCol + abi.HighsInt(i)
+				cSlice[i] = st.cols[col].cost
+				lSlice[i] = st.cols[col].lower
+				uSlice[i] = st.cols[col].upper
+				starts[i] = abi.HighsInt(len(nzIdx))
+				for rIdx, r := range st.rows {
+					for k, ci := range r.indices {
+						if ci == col {
+							nzIdx = append(nzIdx, abi.HighsInt(rIdx))
+							nzVal = append(nzVal, r.values[k])
+						}
+					}
+				}
+			}
+			*nnz = abi.HighsInt(len(nzIdx))
+			if mStart != nil {
+				copy(unsafe.Slice(mStart, count), starts)
+			}
+			if len(nzIdx) > 0 && mIdx != nil && mVal != nil {
+				copy(unsafe.Slice(mIdx, len(nzIdx)), nzIdx)
+				copy(unsafe.Slice(mVal, len(nzVal)), nzVal)
+			}
+			return abi.StatusOK
+		},
+		GetColsBySet: func(h uintptr, n abi.HighsInt, set, nc *abi.HighsInt, costs, lowers, uppers *float64, nnz, mStart, mIdx *abi.HighsInt, mVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			count := int(n)
+			setSlice := unsafe.Slice(set, count)
+			*nc = n
+			cSlice := unsafe.Slice(costs, count)
+			lSlice := unsafe.Slice(lowers, count)
+			uSlice := unsafe.Slice(uppers, count)
+			var nzIdx []abi.HighsInt
+			var nzVal []float64
+			starts := make([]abi.HighsInt, count)
+			for i, col := range setSlice {
+				cSlice[i] = st.cols[col].cost
+				lSlice[i] = st.cols[col].lower
+				uSlice[i] = st.cols[col].upper
+				starts[i] = abi.HighsInt(len(nzIdx))
+				for rIdx, r := range st.rows {
+					for k, ci := range r.indices {
+						if ci == col {
+							nzIdx = append(nzIdx, abi.HighsInt(rIdx))
+							nzVal = append(nzVal, r.values[k])
+						}
+					}
+				}
+			}
+			*nnz = abi.HighsInt(len(nzIdx))
+			if mStart != nil {
+				copy(unsafe.Slice(mStart, count), starts)
+			}
+			if len(nzIdx) > 0 && mIdx != nil && mVal != nil {
+				copy(unsafe.Slice(mIdx, len(nzIdx)), nzIdx)
+				copy(unsafe.Slice(mVal, len(nzVal)), nzVal)
+			}
+			return abi.StatusOK
+		},
+		GetRowsByRange: func(h uintptr, fromRow, toRow abi.HighsInt, nr *abi.HighsInt, lowers, uppers *float64, nnz, mStart, mIdx *abi.HighsInt, mVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			count := int(toRow-fromRow) + 1
+			*nr = abi.HighsInt(count)
+			lSlice := unsafe.Slice(lowers, count)
+			uSlice := unsafe.Slice(uppers, count)
+			var nzIdx []abi.HighsInt
+			var nzVal []float64
+			starts := make([]abi.HighsInt, count)
+			for i := 0; i < count; i++ {
+				row := st.rows[fromRow+abi.HighsInt(i)]
+				lSlice[i] = row.lower
+				uSlice[i] = row.upper
+				starts[i] = abi.HighsInt(len(nzIdx))
+				nzIdx = append(nzIdx, row.indices...)
+				nzVal = append(nzVal, row.values...)
+			}
+			*nnz = abi.HighsInt(len(nzIdx))
+			if mStart != nil {
+				copy(unsafe.Slice(mStart, count), starts)
+			}
+			if len(nzIdx) > 0 && mIdx != nil && mVal != nil {
+				copy(unsafe.Slice(mIdx, len(nzIdx)), nzIdx)
+				copy(unsafe.Slice(mVal, len(nzVal)), nzVal)
+			}
+			return abi.StatusOK
+		},
+		GetRowsBySet: func(h uintptr, n abi.HighsInt, set, nr *abi.HighsInt, lowers, uppers *float64, nnz, mStart, mIdx *abi.HighsInt, mVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			count := int(n)
+			setSlice := unsafe.Slice(set, count)
+			*nr = n
+			lSlice := unsafe.Slice(lowers, count)
+			uSlice := unsafe.Slice(uppers, count)
+			var nzIdx []abi.HighsInt
+			var nzVal []float64
+			starts := make([]abi.HighsInt, count)
+			for i, rIdx := range setSlice {
+				row := st.rows[rIdx]
+				lSlice[i] = row.lower
+				uSlice[i] = row.upper
+				starts[i] = abi.HighsInt(len(nzIdx))
+				nzIdx = append(nzIdx, row.indices...)
+				nzVal = append(nzVal, row.values...)
+			}
+			*nnz = abi.HighsInt(len(nzIdx))
+			if mStart != nil {
+				copy(unsafe.Slice(mStart, count), starts)
+			}
+			if len(nzIdx) > 0 && mIdx != nil && mVal != nil {
+				copy(unsafe.Slice(mIdx, len(nzIdx)), nzIdx)
+				copy(unsafe.Slice(mVal, len(nzVal)), nzVal)
+			}
+			return abi.StatusOK
+		},
+		GetInfoType: func(h uintptr, info *byte, infoType *abi.HighsInt) abi.HighsInt {
+			switch abi.GoString(info) {
+			case "simplex_iteration_count", "ipm_iteration_count":
+				*infoType = abi.InfoTypeInt
+				return abi.StatusOK
+			case "mip_node_count":
+				*infoType = abi.InfoTypeInt64
+				return abi.StatusOK
+			case "objective_function_value", "mip_gap":
+				*infoType = abi.InfoTypeDouble
+				return abi.StatusOK
+			default:
+				return abi.StatusError
+			}
+		},
+		EnsureColwise: func(h uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.ensureColwiseCount++
+			return abi.StatusOK
+		},
+		EnsureRowwise: func(h uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.ensureRowwiseCount++
+			return abi.StatusOK
+		},
 	}
 	return b
 }
@@ -2088,5 +2293,111 @@ func TestModelMockP2AdvancedOptionsOracleAndLinExpr(t *testing.T) {
 	}
 	if err := m.CheckHessianOracle(); err != nil || st.checkOracleCount != 1 {
 		t.Fatalf("CheckHessianOracle = (%v, %d)", err, st.checkOracleCount)
+	}
+}
+
+func TestModelMockP3Utilities(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, 10, 2)
+	y, _ := m.AddContinuousVar(1, 20, 3)
+	z, _ := m.AddContinuousVar(2, 30, 4)
+	c0, _ := m.AddGE(4, Term{Var: x, Coeff: 1}, Term{Var: y, Coeff: 2})
+	c1, _ := m.AddLE(8, Term{Var: y, Coeff: 3}, Term{Var: z, Coeff: 4})
+	st := b.models[m.handle]
+
+	// IISLP (empty then populated).
+	emptySpec, err := m.IISLP(MatrixFormatColwise)
+	if err != nil || len(emptySpec.ColCosts) != 0 || len(emptySpec.RowLowers) != 0 {
+		t.Fatalf("empty IISLP = (%+v, %v)", emptySpec, err)
+	}
+	st.iisColIdx = []abi.HighsInt{0}
+	st.iisRowIdx = []abi.HighsInt{0}
+	iisSpec, err := m.IISLP(MatrixFormatRowwise)
+	if err != nil || len(iisSpec.ColCosts) != 1 || len(iisSpec.RowLowers) != 1 || iisSpec.A.Format != MatrixFormatRowwise {
+		t.Fatalf("populated IISLP = (%+v, %v)", iisSpec, err)
+	}
+	if _, err := m.IISLP(MatrixFormatUnknown); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("IISLP invalid format err = %v, want ErrInvalidInput", err)
+	}
+
+	// VarsByRange & VarsBySet (including unsorted + duplicate).
+	vr, err := m.VarsByRange(x, y)
+	if err != nil || len(vr.Vars) != 2 || vr.Costs[0] != 2 || vr.Costs[1] != 3 || len(vr.A.Values) != 3 {
+		t.Fatalf("VarsByRange = (%+v, %v)", vr, err)
+	}
+	vs, err := m.VarsBySet(z, x, z)
+	if err != nil || len(vs.Vars) != 2 || vs.Vars[0] != x || vs.Vars[1] != z || vs.Costs[1] != 4 {
+		t.Fatalf("VarsBySet = (%+v, %v)", vs, err)
+	}
+	if _, err := m.VarsByRange(y, x); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("VarsByRange invalid range err = %v, want ErrInvalidInput", err)
+	}
+
+	// ConstraintsByRange & ConstraintsBySet.
+	cr, err := m.ConstraintsByRange(c0, c1)
+	if err != nil || len(cr.Constraints) != 2 || cr.Lowers[0] != 4 || cr.Uppers[1] != 8 || len(cr.A.Values) != 4 {
+		t.Fatalf("ConstraintsByRange = (%+v, %v)", cr, err)
+	}
+	cs, err := m.ConstraintsBySet(c1, c0, c1)
+	if err != nil || len(cs.Constraints) != 2 || cs.Constraints[0] != c0 || cs.Constraints[1] != c1 {
+		t.Fatalf("ConstraintsBySet = (%+v, %v)", cs, err)
+	}
+	if _, err := m.ConstraintsByRange(c1, c0); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("ConstraintsByRange invalid range err = %v, want ErrInvalidInput", err)
+	}
+
+	// Generic info introspection.
+	if it, err := m.InfoType("simplex_iteration_count"); err != nil || it != InfoTypeInt {
+		t.Fatalf("InfoType(int) = (%v, %v)", it, err)
+	}
+	if it, err := m.InfoType("mip_node_count"); err != nil || it != InfoTypeInt64 {
+		t.Fatalf("InfoType(int64) = (%v, %v)", it, err)
+	}
+	if it, err := m.InfoType("mip_gap"); err != nil || it != InfoTypeDouble {
+		t.Fatalf("InfoType(double) = (%v, %v)", it, err)
+	}
+	if _, err := m.InfoType(""); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("InfoType('') err = %v, want ErrInvalidInput", err)
+	}
+	if v, err := m.InfoInt("simplex_iteration_count"); err != nil || v != 5 {
+		t.Fatalf("InfoInt = (%d, %v)", v, err)
+	}
+	if v, err := m.InfoInt64("mip_node_count"); err != nil || v != 3 {
+		t.Fatalf("InfoInt64 = (%d, %v)", v, err)
+	}
+	if _, err := m.InfoFloat("mip_gap"); err != nil {
+		t.Fatalf("InfoFloat = %v", err)
+	}
+
+	// EnsureColwise / EnsureRowwise.
+	if err := m.EnsureColwise(); err != nil || st.ensureColwiseCount != 1 {
+		t.Fatalf("EnsureColwise = (%v, %d)", err, st.ensureColwiseCount)
+	}
+	if err := m.EnsureRowwise(); err != nil || st.ensureRowwiseCount != 1 {
+		t.Fatalf("EnsureRowwise = (%v, %d)", err, st.ensureRowwiseCount)
+	}
+
+	// SetOptionValue across all 4 types + parse errors.
+	if err := m.SetOptionValue("output_flag", "true"); err != nil || st.boolOpts["output_flag"] != 1 {
+		t.Fatalf("SetOptionValue(bool) = (%v, %d)", err, st.boolOpts["output_flag"])
+	}
+	if err := m.SetOptionValue("threads", "4"); err != nil || st.intOpts["threads"] != 4 {
+		t.Fatalf("SetOptionValue(int) = (%v, %d)", err, st.intOpts["threads"])
+	}
+	if err := m.SetOptionValue("time_limit", "12.5"); err != nil || st.doubleOpts["time_limit"] != 12.5 {
+		t.Fatalf("SetOptionValue(double) = (%v, %v)", err, st.doubleOpts["time_limit"])
+	}
+	if err := m.SetOptionValue("presolve", "off"); err != nil || st.strOpts["presolve"] != "off" {
+		t.Fatalf("SetOptionValue(string) = (%v, %q)", err, st.strOpts["presolve"])
+	}
+	if err := m.SetOptionValue("threads", "notanint"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("SetOptionValue(bad int) = %v, want ErrInvalidInput", err)
 	}
 }

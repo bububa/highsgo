@@ -1564,3 +1564,139 @@ func TestNativeOptionIntrospectionAndGitHash(t *testing.T) {
 		t.Fatalf("after ResetOptions time_limit = %+v, want Current == Default", dv)
 	}
 }
+
+func TestNativeP3Utilities(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	// Build an infeasible LP so we can verify IISLP alongside partial readbacks.
+	x, _ := m.AddContinuousVar(0, 10, 2)
+	y, _ := m.AddContinuousVar(1, 20, 3)
+	z, _ := m.AddContinuousVar(0, 5, 4)
+	c0, _ := m.AddGE(8, highs.Term{Var: x, Coeff: 1})
+	c1, _ := m.AddLE(3, highs.Term{Var: x, Coeff: 1})
+	c2, _ := m.AddLE(15, highs.Term{Var: y, Coeff: 1}, highs.Term{Var: z, Coeff: 2})
+
+	// Matrix orientation helpers.
+	if err := m.EnsureRowwise(); err != nil {
+		t.Fatalf("EnsureRowwise: %v", err)
+	}
+	if err := m.EnsureColwise(); err != nil {
+		t.Fatalf("EnsureColwise: %v", err)
+	}
+
+	// Partial column & row readbacks.
+	vr, err := m.VarsByRange(x, y)
+	if err != nil {
+		t.Fatalf("VarsByRange: %v", err)
+	}
+	if len(vr.Vars) != 2 || vr.Vars[0] != x || vr.Vars[1] != y || vr.Costs[0] != 2 || vr.Costs[1] != 3 || vr.Lowers[1] != 1 || len(vr.A.Values) != 3 {
+		t.Fatalf("unexpected VarsByRange: %+v", vr)
+	}
+
+	vs, err := m.VarsBySet(z, x, z) // unsorted + duplicate
+	if err != nil {
+		t.Fatalf("VarsBySet: %v", err)
+	}
+	if len(vs.Vars) != 2 || vs.Vars[0] != x || vs.Vars[1] != z || vs.Costs[0] != 2 || vs.Costs[1] != 4 || len(vs.A.Values) != 3 {
+		t.Fatalf("unexpected VarsBySet: %+v", vs)
+	}
+
+	cr, err := m.ConstraintsByRange(c0, c2)
+	if err != nil {
+		t.Fatalf("ConstraintsByRange: %v", err)
+	}
+	if len(cr.Constraints) != 3 || cr.Constraints[1] != c1 || cr.Lowers[0] != 8 || cr.Uppers[1] != 3 || cr.Uppers[2] != 15 || len(cr.A.Values) != 4 {
+		t.Fatalf("unexpected ConstraintsByRange: %+v", cr)
+	}
+
+	cs, err := m.ConstraintsBySet(c2, c0, c2)
+	if err != nil {
+		t.Fatalf("ConstraintsBySet: %v", err)
+	}
+	if len(cs.Constraints) != 2 || cs.Constraints[0] != c0 || cs.Constraints[1] != c2 || len(cs.A.Values) != 3 {
+		t.Fatalf("unexpected ConstraintsBySet: %+v", cs)
+	}
+
+	// Compute IIS and extract the minimal conflicting sub-LP via IISLP.
+	if err := m.SetIISStrategy(highs.IISStrategyFromLPRowPriority); err != nil {
+		t.Fatalf("SetIISStrategy: %v", err)
+	}
+	iis, err := m.IIS()
+	if err != nil || iis.IsEmpty() {
+		t.Fatalf("IIS = (%+v, %v), want non-empty", iis, err)
+	}
+	iisCol, err := m.IISLP(highs.MatrixFormatColwise)
+	if err != nil {
+		t.Fatalf("IISLP(Colwise): %v", err)
+	}
+	if len(iisCol.ColCosts) == 0 || len(iisCol.RowLowers) == 0 || len(iisCol.A.Values) == 0 {
+		t.Fatalf("expected non-empty IISLP(Colwise), got %+v", iisCol)
+	}
+	iisRow, err := m.IISLP(highs.MatrixFormatRowwise)
+	if err != nil {
+		t.Fatalf("IISLP(Rowwise): %v", err)
+	}
+	if len(iisRow.RowLowers) != len(iisCol.RowLowers) || len(iisRow.A.Values) != len(iisCol.A.Values) {
+		t.Fatalf("IISLP rowwise vs colwise mismatch: %+v vs %+v", iisRow, iisCol)
+	}
+
+	// Solve a clean feasible model to verify generic InfoType / InfoInt / InfoInt64 / InfoFloat + SetOptionValue.
+	m2, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel m2: %v", err)
+	}
+	defer m2.Close()
+
+	if err := m2.SetOptionValue("output_flag", "false"); err != nil {
+		t.Fatalf("SetOptionValue(output_flag): %v", err)
+	}
+	if err := m2.SetOptionValue("random_seed", "42"); err != nil {
+		t.Fatalf("SetOptionValue(random_seed): %v", err)
+	}
+	if err := m2.SetOptionValue("time_limit", "15.5"); err != nil {
+		t.Fatalf("SetOptionValue(time_limit): %v", err)
+	}
+	if err := m2.SetOptionValue("presolve", "on"); err != nil {
+		t.Fatalf("SetOptionValue(presolve): %v", err)
+	}
+	if seed, err := m2.GetOptionInt("random_seed"); err != nil || seed != 42 {
+		t.Fatalf("random_seed after SetOptionValue = (%d, %v)", seed, err)
+	}
+	if tl, err := m2.GetOptionFloat("time_limit"); err != nil || math.Abs(tl-15.5) > 1e-9 {
+		t.Fatalf("time_limit after SetOptionValue = (%v, %v)", tl, err)
+	}
+
+	u, _ := m2.AddContinuousVar(0, math.Inf(1), 2)
+	v, _ := m2.AddContinuousVar(0, math.Inf(1), 3)
+	_, _ = m2.AddGE(4, highs.Term{Var: u, Coeff: 1}, highs.Term{Var: v, Coeff: 1})
+	sol, err := m2.Solve(context.Background())
+	if err != nil || !sol.IsOptimal() {
+		t.Fatalf("Solve m2 = (%+v, %v)", sol, err)
+	}
+
+	if it, err := m2.InfoType("simplex_iteration_count"); err != nil || it != highs.InfoTypeInt {
+		t.Fatalf("InfoType(simplex_iteration_count) = (%v, %v)", it, err)
+	}
+	if it, err := m2.InfoType("mip_node_count"); err != nil || it != highs.InfoTypeInt64 {
+		t.Fatalf("InfoType(mip_node_count) = (%v, %v)", it, err)
+	}
+	if it, err := m2.InfoType("objective_function_value"); err != nil || it != highs.InfoTypeDouble {
+		t.Fatalf("InfoType(objective_function_value) = (%v, %v)", it, err)
+	}
+	if _, err := m2.InfoInt("simplex_iteration_count"); err != nil {
+		t.Fatalf("InfoInt: %v", err)
+	}
+	if nodes, err := m2.InfoInt64("mip_node_count"); err != nil || nodes != -1 {
+		t.Fatalf("InfoInt64(mip_node_count) on LP = (%d, %v), want -1", nodes, err)
+	}
+	if obj, err := m2.InfoFloat("objective_function_value"); err != nil {
+		t.Fatalf("InfoFloat: %v", err)
+	} else {
+		assertNear(t, "InfoFloat objective", obj, 8.0, 1e-6)
+	}
+}

@@ -225,6 +225,17 @@ type API struct {
 	// oracleCall is the process-wide trampoline pointer; oracleData is an opaque non-pointer token.
 	PassHessianOracle  func(highs uintptr, dim HighsInt, oracleCall, oracleData uintptr) HighsInt
 	CheckHessianOracle func(highs uintptr) HighsInt
+
+	// Additional model readback, info introspection, and matrix orientation.
+	// All slice/array pointers are borrowed by HiGHS for the call duration.
+	GetIisLp       func(highs uintptr, aFormat HighsInt, numCol, numRow, numNz, sense *HighsInt, offset, colCost, colLower, colUpper, rowLower, rowUpper *float64, aStart, aIndex *HighsInt, aValue *float64, integrality *HighsInt) HighsInt
+	GetColsByRange func(highs uintptr, fromCol, toCol HighsInt, numCol *HighsInt, costs, lower, upper *float64, numNz, matrixStart, matrixIndex *HighsInt, matrixValue *float64) HighsInt
+	GetColsBySet   func(highs uintptr, numSetEntries HighsInt, set, numCol *HighsInt, costs, lower, upper *float64, numNz, matrixStart, matrixIndex *HighsInt, matrixValue *float64) HighsInt
+	GetRowsByRange func(highs uintptr, fromRow, toRow HighsInt, numRow *HighsInt, lower, upper *float64, numNz, matrixStart, matrixIndex *HighsInt, matrixValue *float64) HighsInt
+	GetRowsBySet   func(highs uintptr, numSetEntries HighsInt, set, numRow *HighsInt, lower, upper *float64, numNz, matrixStart, matrixIndex *HighsInt, matrixValue *float64) HighsInt
+	GetInfoType    func(highs uintptr, info *byte, infoType *HighsInt) HighsInt
+	EnsureColwise  func(highs uintptr) HighsInt
+	EnsureRowwise  func(highs uintptr) HighsInt
 }
 
 type symbolSpec struct {
@@ -395,6 +406,16 @@ func (a *API) symbols() []symbolSpec {
 		// QP Hessian oracle
 		{name: "Highs_passHessianOracle", fptr: &a.PassHessianOracle},
 		{name: "Highs_checkHessianOracle", fptr: &a.CheckHessianOracle},
+
+		// Additional model readback, info introspection & matrix orientation
+		{name: "Highs_getIisLp", fptr: &a.GetIisLp},
+		{name: "Highs_getColsByRange", fptr: &a.GetColsByRange},
+		{name: "Highs_getColsBySet", fptr: &a.GetColsBySet},
+		{name: "Highs_getRowsByRange", fptr: &a.GetRowsByRange},
+		{name: "Highs_getRowsBySet", fptr: &a.GetRowsBySet},
+		{name: "Highs_getInfoType", fptr: &a.GetInfoType},
+		{name: "Highs_ensureColwise", fptr: &a.EnsureColwise},
+		{name: "Highs_ensureRowwise", fptr: &a.EnsureRowwise},
 	}
 }
 

@@ -2,7 +2,9 @@ package highs
 
 import (
 	"fmt"
+	"math"
 	"runtime"
+	"slices"
 
 	"github.com/bububa/highsgo/internal/abi"
 )
@@ -686,6 +688,473 @@ func (m *Model) ReducedColumn(col int) (SparseVector, error) {
 		return SparseVector{}, fmt.Errorf("%w: Highs_getReducedColumn(%d) failed", ErrNativeCall, col)
 	}
 	return packSparseVector(vec, idx, numNz), nil
+}
+
+// VarsByRange returns Go-owned variable attributes and column-wise sparse
+// constraint entries for the inclusive variable range [from, to].
+func (m *Model) VarsByRange(from, to Var) (*VarsData, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	numCol := m.api.GetNumCol(m.handle)
+	if from < 0 || to < from || abi.HighsInt(to) >= numCol {
+		return nil, fmt.Errorf("%w: variable range [%d, %d] out of bounds [0, %d)", ErrInvalidInput, from, to, numCol)
+	}
+
+	count := int(to-from) + 1
+	costs := make([]float64, count)
+	lowers := make([]float64, count)
+	uppers := make([]float64, count)
+
+	var outCol, outNz abi.HighsInt
+	rc := m.api.GetColsByRange(
+		m.handle, abi.HighsInt(from), abi.HighsInt(to),
+		&outCol,
+		float64SlicePtr(costs), float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz, nil, nil, nil,
+	)
+	runtime.KeepAlive(costs)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getColsByRange(%d, %d) failed", ErrNativeCall, from, to)
+	}
+
+	nCol := clampCount(outCol, count)
+	nNz := clampNonNegative(outNz)
+	starts := make([]abi.HighsInt, nCol)
+	indices := make([]abi.HighsInt, nNz)
+	values := make([]float64, nNz)
+
+	rc = m.api.GetColsByRange(
+		m.handle, abi.HighsInt(from), abi.HighsInt(to),
+		&outCol,
+		float64SlicePtr(costs), float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz,
+		int32SlicePtr(starts), int32SlicePtr(indices), float64SlicePtr(values),
+	)
+	runtime.KeepAlive(costs)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	runtime.KeepAlive(starts)
+	runtime.KeepAlive(indices)
+	runtime.KeepAlive(values)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getColsByRange(%d, %d) failed", ErrNativeCall, from, to)
+	}
+
+	outVars := make([]Var, nCol)
+	for i := 0; i < nCol; i++ {
+		outVars[i] = from + Var(i)
+	}
+	return &VarsData{
+		Vars:   outVars,
+		Costs:  costs[:nCol],
+		Lowers: lowers[:nCol],
+		Uppers: uppers[:nCol],
+		A: SparseMatrix{
+			Format:  MatrixFormatColwise,
+			Starts:  starts,
+			Indices: indices,
+			Values:  values,
+		},
+	}, nil
+}
+
+// VarsBySet returns Go-owned variable attributes and column-wise sparse
+// constraint entries for the specified variables.
+//
+// Input indices are sorted ascending and deduplicated before querying HiGHS;
+// VarsData.Vars records the exact sorted variable index for each column entry.
+func (m *Model) VarsBySet(vars ...Var) (*VarsData, error) {
+	if len(vars) > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: too many variables (%d)", ErrInvalidInput, len(vars))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if len(vars) == 0 {
+		return &VarsData{A: SparseMatrix{Format: MatrixFormatColwise}}, nil
+	}
+
+	numCol := m.api.GetNumCol(m.handle)
+	set := make([]abi.HighsInt, len(vars))
+	for i, v := range vars {
+		if v < 0 || abi.HighsInt(v) >= numCol {
+			return nil, fmt.Errorf("%w: variable index %d out of range [0, %d)", ErrInvalidInput, v, numCol)
+		}
+		set[i] = abi.HighsInt(v)
+	}
+	slices.Sort(set)
+	set = slices.Compact(set)
+
+	count := len(set)
+	costs := make([]float64, count)
+	lowers := make([]float64, count)
+	uppers := make([]float64, count)
+
+	var outCol, outNz abi.HighsInt
+	rc := m.api.GetColsBySet(
+		m.handle, abi.HighsInt(count), &set[0],
+		&outCol,
+		float64SlicePtr(costs), float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz, nil, nil, nil,
+	)
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(costs)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getColsBySet failed", ErrNativeCall)
+	}
+
+	nCol := clampCount(outCol, count)
+	nNz := clampNonNegative(outNz)
+	starts := make([]abi.HighsInt, nCol)
+	indices := make([]abi.HighsInt, nNz)
+	values := make([]float64, nNz)
+
+	rc = m.api.GetColsBySet(
+		m.handle, abi.HighsInt(count), &set[0],
+		&outCol,
+		float64SlicePtr(costs), float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz,
+		int32SlicePtr(starts), int32SlicePtr(indices), float64SlicePtr(values),
+	)
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(costs)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	runtime.KeepAlive(starts)
+	runtime.KeepAlive(indices)
+	runtime.KeepAlive(values)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getColsBySet failed", ErrNativeCall)
+	}
+
+	outVars := make([]Var, nCol)
+	for i := 0; i < nCol; i++ {
+		outVars[i] = Var(set[i])
+	}
+	return &VarsData{
+		Vars:   outVars,
+		Costs:  costs[:nCol],
+		Lowers: lowers[:nCol],
+		Uppers: uppers[:nCol],
+		A: SparseMatrix{
+			Format:  MatrixFormatColwise,
+			Starts:  starts,
+			Indices: indices,
+			Values:  values,
+		},
+	}, nil
+}
+
+// ConstraintsByRange returns Go-owned constraint bounds and row-wise sparse
+// constraint entries for the inclusive constraint range [from, to].
+func (m *Model) ConstraintsByRange(from, to Constraint) (*ConstraintsData, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	numRow := m.api.GetNumRow(m.handle)
+	if from < 0 || to < from || abi.HighsInt(to) >= numRow {
+		return nil, fmt.Errorf("%w: constraint range [%d, %d] out of bounds [0, %d)", ErrInvalidInput, from, to, numRow)
+	}
+
+	count := int(to-from) + 1
+	lowers := make([]float64, count)
+	uppers := make([]float64, count)
+
+	var outRow, outNz abi.HighsInt
+	rc := m.api.GetRowsByRange(
+		m.handle, abi.HighsInt(from), abi.HighsInt(to),
+		&outRow,
+		float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz, nil, nil, nil,
+	)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getRowsByRange(%d, %d) failed", ErrNativeCall, from, to)
+	}
+
+	nRow := clampCount(outRow, count)
+	nNz := clampNonNegative(outNz)
+	starts := make([]abi.HighsInt, nRow)
+	indices := make([]abi.HighsInt, nNz)
+	values := make([]float64, nNz)
+
+	rc = m.api.GetRowsByRange(
+		m.handle, abi.HighsInt(from), abi.HighsInt(to),
+		&outRow,
+		float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz,
+		int32SlicePtr(starts), int32SlicePtr(indices), float64SlicePtr(values),
+	)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	runtime.KeepAlive(starts)
+	runtime.KeepAlive(indices)
+	runtime.KeepAlive(values)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getRowsByRange(%d, %d) failed", ErrNativeCall, from, to)
+	}
+
+	outRows := make([]Constraint, nRow)
+	for i := 0; i < nRow; i++ {
+		outRows[i] = from + Constraint(i)
+	}
+	return &ConstraintsData{
+		Constraints: outRows,
+		Lowers:      lowers[:nRow],
+		Uppers:      uppers[:nRow],
+		A: SparseMatrix{
+			Format:  MatrixFormatRowwise,
+			Starts:  starts,
+			Indices: indices,
+			Values:  values,
+		},
+	}, nil
+}
+
+// ConstraintsBySet returns Go-owned constraint bounds and row-wise sparse
+// constraint entries for the specified constraints.
+//
+// Input indices are sorted ascending and deduplicated before querying HiGHS;
+// ConstraintsData.Constraints records the exact sorted constraint index for each row entry.
+func (m *Model) ConstraintsBySet(cs ...Constraint) (*ConstraintsData, error) {
+	if len(cs) > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: too many constraints (%d)", ErrInvalidInput, len(cs))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if len(cs) == 0 {
+		return &ConstraintsData{A: SparseMatrix{Format: MatrixFormatRowwise}}, nil
+	}
+
+	numRow := m.api.GetNumRow(m.handle)
+	set := make([]abi.HighsInt, len(cs))
+	for i, c := range cs {
+		if c < 0 || abi.HighsInt(c) >= numRow {
+			return nil, fmt.Errorf("%w: constraint index %d out of range [0, %d)", ErrInvalidInput, c, numRow)
+		}
+		set[i] = abi.HighsInt(c)
+	}
+	slices.Sort(set)
+	set = slices.Compact(set)
+
+	count := len(set)
+	lowers := make([]float64, count)
+	uppers := make([]float64, count)
+
+	var outRow, outNz abi.HighsInt
+	rc := m.api.GetRowsBySet(
+		m.handle, abi.HighsInt(count), &set[0],
+		&outRow,
+		float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz, nil, nil, nil,
+	)
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getRowsBySet failed", ErrNativeCall)
+	}
+
+	nRow := clampCount(outRow, count)
+	nNz := clampNonNegative(outNz)
+	starts := make([]abi.HighsInt, nRow)
+	indices := make([]abi.HighsInt, nNz)
+	values := make([]float64, nNz)
+
+	rc = m.api.GetRowsBySet(
+		m.handle, abi.HighsInt(count), &set[0],
+		&outRow,
+		float64SlicePtr(lowers), float64SlicePtr(uppers),
+		&outNz,
+		int32SlicePtr(starts), int32SlicePtr(indices), float64SlicePtr(values),
+	)
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	runtime.KeepAlive(starts)
+	runtime.KeepAlive(indices)
+	runtime.KeepAlive(values)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getRowsBySet failed", ErrNativeCall)
+	}
+
+	outRows := make([]Constraint, nRow)
+	for i := 0; i < nRow; i++ {
+		outRows[i] = Constraint(set[i])
+	}
+	return &ConstraintsData{
+		Constraints: outRows,
+		Lowers:      lowers[:nRow],
+		Uppers:      uppers[:nRow],
+		A: SparseMatrix{
+			Format:  MatrixFormatRowwise,
+			Starts:  starts,
+			Indices: indices,
+			Values:  values,
+		},
+	}, nil
+}
+
+// InfoType returns the numeric type of a named HiGHS solver info metric.
+func (m *Model) InfoType(name string) (InfoType, error) {
+	cname, err := validateInfoName(name)
+	if err != nil {
+		return InfoTypeUnknown, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return InfoTypeUnknown, ErrClosed
+	}
+
+	var raw abi.HighsInt
+	rc := m.api.GetInfoType(m.handle, &cname[0], &raw)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return InfoTypeUnknown, fmt.Errorf("%w: Highs_getInfoType(%q) failed", ErrNativeCall, name)
+	}
+	return infoTypeFromABI(raw), nil
+}
+
+// InfoInt reads a 32-bit integer HiGHS solver info metric by name
+// (for example, "simplex_iteration_count" or "ipm_iteration_count").
+func (m *Model) InfoInt(name string) (int, error) {
+	cname, err := validateInfoName(name)
+	if err != nil {
+		return 0, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, ErrClosed
+	}
+
+	var out abi.HighsInt
+	rc := m.api.GetIntInfoValue(m.handle, &cname[0], &out)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return 0, fmt.Errorf("%w: Highs_getIntInfoValue(%q) failed", ErrNativeCall, name)
+	}
+	return int(out), nil
+}
+
+// InfoInt64 reads a 64-bit integer HiGHS solver info metric by name
+// (for example, "mip_node_count").
+func (m *Model) InfoInt64(name string) (int64, error) {
+	cname, err := validateInfoName(name)
+	if err != nil {
+		return 0, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, ErrClosed
+	}
+
+	var out int64
+	rc := m.api.GetInt64InfoValue(m.handle, &cname[0], &out)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return 0, fmt.Errorf("%w: Highs_getInt64InfoValue(%q) failed", ErrNativeCall, name)
+	}
+	return out, nil
+}
+
+// InfoFloat reads a floating-point HiGHS solver info metric by name
+// (for example, "objective_function_value" or "mip_gap").
+func (m *Model) InfoFloat(name string) (float64, error) {
+	cname, err := validateInfoName(name)
+	if err != nil {
+		return 0, err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return 0, ErrClosed
+	}
+
+	var out float64
+	rc := m.api.GetDoubleInfoValue(m.handle, &cname[0], &out)
+	runtime.KeepAlive(cname)
+	if rc == abi.StatusError {
+		return 0, fmt.Errorf("%w: Highs_getDoubleInfoValue(%q) failed", ErrNativeCall, name)
+	}
+	return out, nil
+}
+
+// EnsureColwise converts the incumbent constraint matrix to column-wise (CSC)
+// storage inside HiGHS if it is not already column-wise.
+func (m *Model) EnsureColwise() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if rc := m.api.EnsureColwise(m.handle); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_ensureColwise failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// EnsureRowwise converts the incumbent constraint matrix to row-wise (CSR)
+// storage inside HiGHS if it is not already row-wise.
+func (m *Model) EnsureRowwise() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if rc := m.api.EnsureRowwise(m.handle); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_ensureRowwise failed", ErrNativeCall)
+	}
+	return nil
+}
+
+func validateInfoName(name string) ([]byte, error) {
+	if name == "" {
+		return nil, fmt.Errorf("%w: empty info name", ErrInvalidInput)
+	}
+	cstr, err := abi.CString(name)
+	if err != nil {
+		return nil, fmt.Errorf("%w: info name %q: %v", ErrInvalidInput, name, err)
+	}
+	return cstr, nil
+}
+
+func clampNonNegative(v abi.HighsInt) int {
+	if v < 0 {
+		return 0
+	}
+	return int(v)
+}
+
+func clampCount(v abi.HighsInt, maxVal int) int {
+	n := clampNonNegative(v)
+	if n > maxVal {
+		return maxVal
+	}
+	return n
 }
 
 func allocModelSpec(aFmt MatrixFormat, numCol, numRow, numNz int) (*ModelSpec, int) {
