@@ -19,13 +19,15 @@ import (
 type Model struct {
 	noCopy noCopy
 
-	mu           sync.Mutex
-	api          *abi.API
-	handle       uintptr
-	closed       bool
-	inf          float64
-	hasTimeLimit bool
-	timeLimit    float64
+	mu                sync.Mutex
+	api               *abi.API
+	handle            uintptr
+	closed            bool
+	inf               float64
+	hasTimeLimit      bool
+	timeLimit         float64
+	userCallback      CallbackFunc
+	userCallbackTypes []CallbackType
 }
 
 // Close destroys the underlying native HiGHS instance. Close is idempotent.

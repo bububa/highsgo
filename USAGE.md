@@ -297,7 +297,81 @@ _ = m.ReleaseMemory()
 
 ---
 
-## 9. Inspecting Sentinel Errors
+## 9. Infeasibility Diagnostics (IIS), Relaxation & Rays
+
+```go
+// Pinpoint minimal conflicting constraints/bounds when a model is infeasible.
+_ = m.SetIISStrategy(highs.IISStrategyFromLPRowPriority)
+iis, err := m.IIS()
+if err == nil && !iis.IsEmpty() {
+	fmt.Printf("conflicting vars=%v constraints=%v\n", iis.Vars, iis.Constraints)
+}
+
+// Compute minimum-penalty RHS relaxation (negative penalty forbids relaxing bounds).
+relSol, err := m.FeasibilityRelaxation(ctx, highs.FeasibilityRelaxationSpec{
+	GlobalLowerPenalty: -1,
+	GlobalUpperPenalty: -1,
+	GlobalRHSPenalty:   1,
+})
+if err == nil && relSol.HasPrimalSolution() {
+	fmt.Printf("relaxed x=%.4f\n", relSol.Value(x))
+}
+
+// Certificates for Benders cuts / unboundedness proofs:
+dualRay, hasDual, _ := m.DualRay()
+primalRay, hasPrimal, _ := m.PrimalRay()
+_, _, _, _ = dualRay, hasDual, primalRay, hasPrimal
+```
+
+---
+
+## 10. Multi-Objective Lexicographic Optimization
+
+```go
+// Higher Priority is optimized first; Weight > 0 minimizes, Weight < 0 maximizes.
+err := m.SetLinearObjectives(
+	highs.LinearObjective{
+		Weight:       -1, // maximize primary objective
+		Coeffs:       []float64{1, 1},
+		AbsTolerance: 0,
+		RelTolerance: 0.01, // allow up to 1% degradation for lower-priority objective
+		Priority:     2,
+	},
+	highs.LinearObjective{
+		Weight:   1, // minimize secondary objective
+		Coeffs:   []float64{1, 0},
+		Priority: 1,
+	},
+)
+```
+
+---
+
+## 11. User Callbacks (Logging, MIP Progress & Solution Injection)
+
+`SetCallback` never mutates solver options implicitly. To receive `CallbackLogging` without printing to stdout, explicitly enable `output_flag` and disable `log_to_console`:
+
+```go
+_ = m.SetOutputFlag(true)
+_ = m.SetOptionBool("log_to_console", false)
+
+err := m.SetCallback(func(ev highs.CallbackEvent, action *highs.CallbackAction) {
+	switch ev.Type {
+	case highs.CallbackLogging:
+		log.Print(ev.Message)
+	case highs.CallbackMipImprovingSolution:
+		fmt.Printf("MIP gap=%.4f primal=%.4f dual=%.4f\n",
+			ev.MIPGap, ev.MIPPrimalBound, ev.MIPDualBound)
+		if ev.MIPGap < 0.02 {
+			action.Interrupt()
+		}
+	}
+}, highs.CallbackLogging, highs.CallbackMipImprovingSolution)
+```
+
+---
+
+## 12. Inspecting Sentinel Errors
 
 All errors wrap exported sentinels with `%w`:
 

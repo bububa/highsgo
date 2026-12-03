@@ -52,9 +52,12 @@ func (m *Model) Solve(ctx context.Context) (*Solution, error) {
 		_ = m.api.ZeroAllClocks(m.handle)
 	}
 
-	cleanupCancel := attachCancel(ctx, m.api, m.handle)
+	cleanupCallbacks := m.attachCallbacksLocked(ctx)
 	runRC := m.api.Run(m.handle)
-	cleanupCancel()
+	panicVal, panicked := cleanupCallbacks()
+	if panicked {
+		panic(panicVal)
+	}
 
 	sol := m.extractSolutionLocked(runRC)
 

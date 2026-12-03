@@ -1,5 +1,7 @@
 package abi
 
+import "unsafe"
+
 // API holds all bound HiGHS C API function pointers for a loaded libhighs instance.
 //
 // Ownership and lifetime conventions:
@@ -125,9 +127,27 @@ type API struct {
 	Run func(highs uintptr) HighsInt
 	// SetCallback registers a process-lived C callback function pointer and opaque
 	// userCallbackData token (non-pointer integer ID) on a borrowed handle.
-	SetCallback   func(highs uintptr, userCallback, userCallbackData uintptr) HighsInt
-	StartCallback func(highs uintptr, callbackType HighsInt) HighsInt
-	StopCallback  func(highs uintptr, callbackType HighsInt) HighsInt
+	SetCallback               func(highs uintptr, userCallback, userCallbackData uintptr) HighsInt
+	StartCallback             func(highs uintptr, callbackType HighsInt) HighsInt
+	StopCallback              func(highs uintptr, callbackType HighsInt) HighsInt
+	GetCallbackDataOutItem    func(dataOut unsafe.Pointer, itemName *byte) unsafe.Pointer
+	SetCallbackSolution       func(dataIn *CallbackDataIn, numEntries HighsInt, value *float64) HighsInt
+	SetCallbackSparseSolution func(dataIn *CallbackDataIn, numEntries HighsInt, index *HighsInt, value *float64) HighsInt
+	RepairCallbackSolution    func(dataIn *CallbackDataIn) HighsInt
+
+	// Multi-objective lexicographic optimization.
+	// highs and all slice pointers are borrowed for the duration of the call.
+	AddLinearObjective    func(highs uintptr, weight, offset float64, coefficients *float64, absTol, relTol float64, priority HighsInt) HighsInt
+	PassLinearObjectives  func(highs uintptr, numObj HighsInt, weight, offset, coefficients, absTol, relTol *float64, priority *HighsInt) HighsInt
+	ClearLinearObjectives func(highs uintptr) HighsInt
+
+	// Infeasibility diagnostics, feasibility relaxation, and rays.
+	// highs and all output/input slice pointers are borrowed for the duration of the call.
+	GetIis                        func(highs uintptr, iisNumCol, iisNumRow, colIndex, rowIndex, colBound, rowBound, colStatus, rowStatus *HighsInt) HighsInt
+	FeasibilityRelaxation         func(highs uintptr, globalLower, globalUpper, globalRHS float64, localLower, localUpper, localRHS *float64) HighsInt
+	GetPrimalRay                  func(highs uintptr, hasRay *HighsInt, rayValue *float64) HighsInt
+	GetDualRay                    func(highs uintptr, hasRay *HighsInt, rayValue *float64) HighsInt
+	GetDualUnboundednessDirection func(highs uintptr, hasDir *HighsInt, dirValue *float64) HighsInt
 
 	// Warm start, basis, solution, and solve info extraction.
 	// All output/input buffers and info name strings are borrowed for the duration of the call.
@@ -237,6 +257,22 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_setCallback", fptr: &a.SetCallback},
 		{name: "Highs_startCallback", fptr: &a.StartCallback},
 		{name: "Highs_stopCallback", fptr: &a.StopCallback},
+		{name: "Highs_getCallbackDataOutItem", fptr: &a.GetCallbackDataOutItem},
+		{name: "Highs_setCallbackSolution", fptr: &a.SetCallbackSolution},
+		{name: "Highs_setCallbackSparseSolution", fptr: &a.SetCallbackSparseSolution},
+		{name: "Highs_repairCallbackSolution", fptr: &a.RepairCallbackSolution},
+
+		// Multi-objective optimization
+		{name: "Highs_addLinearObjective", fptr: &a.AddLinearObjective},
+		{name: "Highs_passLinearObjectives", fptr: &a.PassLinearObjectives},
+		{name: "Highs_clearLinearObjectives", fptr: &a.ClearLinearObjectives},
+
+		// Diagnostics, relaxation, and rays
+		{name: "Highs_getIis", fptr: &a.GetIis},
+		{name: "Highs_feasibilityRelaxation", fptr: &a.FeasibilityRelaxation},
+		{name: "Highs_getPrimalRay", fptr: &a.GetPrimalRay},
+		{name: "Highs_getDualRay", fptr: &a.GetDualRay},
+		{name: "Highs_getDualUnboundednessDirection", fptr: &a.GetDualUnboundednessDirection},
 
 		// Warm start, basis, solution & info
 		{name: "Highs_getModelStatus", fptr: &a.GetModelStatus},

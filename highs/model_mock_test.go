@@ -73,6 +73,26 @@ type fakeModelState struct {
 	colNames           map[abi.HighsInt]string
 	rowNames           map[abi.HighsInt]string
 	ioCalls            []string
+
+	// P1 mock state
+	iisColIdx      []abi.HighsInt
+	iisColBound    []abi.HighsInt
+	iisRowIdx      []abi.HighsInt
+	iisRowBound    []abi.HighsInt
+	iisColStatus   []abi.HighsInt
+	iisRowStatus   []abi.HighsInt
+	feasRelaxCalls int
+	hasPrimalRay   bool
+	primalRay      []float64
+	hasDualRay     bool
+	dualRay        []float64
+	hasDualUnbDir  bool
+	dualUnbDir     []float64
+	linearObjs     []LinearObjective
+	cbSolValues    []float64
+	cbSparseIdx    []abi.HighsInt
+	cbSparseVal    []float64
+	cbRepairCalls  int
 }
 
 type fakeBackend struct {
@@ -659,6 +679,190 @@ func newFakeBackend() *fakeBackend {
 			st.mu.Lock()
 			defer st.mu.Unlock()
 			st.stoppedCBs[ct] = true
+			return abi.StatusOK
+		},
+		GetCallbackDataOutItem: func(dataOut unsafe.Pointer, itemName *byte) unsafe.Pointer {
+			if dataOut == nil {
+				return nil
+			}
+			m := *(*map[string]unsafe.Pointer)(dataOut)
+			return m[abi.GoString(itemName)]
+		},
+		SetCallbackSolution: func(dataIn *abi.CallbackDataIn, numEntries abi.HighsInt, value *float64) abi.HighsInt {
+			if dataIn == nil {
+				return abi.StatusError
+			}
+			// Store on first model for inspection in unit tests.
+			b.mu.Lock()
+			st := b.models[1]
+			b.mu.Unlock()
+			if st != nil && value != nil && numEntries > 0 {
+				st.mu.Lock()
+				st.cbSolValues = append([]float64(nil), unsafe.Slice(value, int(numEntries))...)
+				st.mu.Unlock()
+			}
+			return abi.StatusOK
+		},
+		SetCallbackSparseSolution: func(dataIn *abi.CallbackDataIn, numEntries abi.HighsInt, index *abi.HighsInt, value *float64) abi.HighsInt {
+			if dataIn == nil {
+				return abi.StatusError
+			}
+			b.mu.Lock()
+			st := b.models[1]
+			b.mu.Unlock()
+			if st != nil && numEntries > 0 {
+				st.mu.Lock()
+				st.cbSparseIdx = append([]abi.HighsInt(nil), unsafe.Slice(index, int(numEntries))...)
+				st.cbSparseVal = append([]float64(nil), unsafe.Slice(value, int(numEntries))...)
+				st.mu.Unlock()
+			}
+			return abi.StatusOK
+		},
+		RepairCallbackSolution: func(dataIn *abi.CallbackDataIn) abi.HighsInt {
+			if dataIn == nil {
+				return abi.StatusError
+			}
+			b.mu.Lock()
+			st := b.models[1]
+			b.mu.Unlock()
+			if st != nil {
+				st.mu.Lock()
+				st.cbRepairCalls++
+				st.mu.Unlock()
+			}
+			return abi.StatusOK
+		},
+		AddLinearObjective: func(h uintptr, weight, offset float64, coefficients *float64, absTol, relTol float64, priority abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			var coeffs []float64
+			if coefficients != nil && len(st.cols) > 0 {
+				coeffs = append([]float64(nil), unsafe.Slice(coefficients, len(st.cols))...)
+			}
+			st.linearObjs = append(st.linearObjs, LinearObjective{
+				Weight:       weight,
+				Offset:       offset,
+				Coeffs:       coeffs,
+				AbsTolerance: absTol,
+				RelTolerance: relTol,
+				Priority:     int(priority),
+			})
+			return abi.StatusOK
+		},
+		PassLinearObjectives: func(h uintptr, numObj abi.HighsInt, weight, offset, coefficients, absTol, relTol *float64, priority *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			n := int(numObj)
+			nc := len(st.cols)
+			ws := unsafe.Slice(weight, n)
+			os := unsafe.Slice(offset, n)
+			at := unsafe.Slice(absTol, n)
+			rt := unsafe.Slice(relTol, n)
+			ps := unsafe.Slice(priority, n)
+			var cs []float64
+			if coefficients != nil && n*nc > 0 {
+				cs = unsafe.Slice(coefficients, n*nc)
+			}
+			st.linearObjs = make([]LinearObjective, n)
+			for i := 0; i < n; i++ {
+				var row []float64
+				if nc > 0 {
+					row = append([]float64(nil), cs[i*nc:(i+1)*nc]...)
+				}
+				st.linearObjs[i] = LinearObjective{
+					Weight:       ws[i],
+					Offset:       os[i],
+					Coeffs:       row,
+					AbsTolerance: at[i],
+					RelTolerance: rt[i],
+					Priority:     int(ps[i]),
+				}
+			}
+			return abi.StatusOK
+		},
+		ClearLinearObjectives: func(h uintptr) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.linearObjs = nil
+			return abi.StatusOK
+		},
+		GetIis: func(h uintptr, iisNumCol, iisNumRow, colIndex, rowIndex, colBound, rowBound, colStatus, rowStatus *abi.HighsInt) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			*iisNumCol = abi.HighsInt(len(st.iisColIdx))
+			*iisNumRow = abi.HighsInt(len(st.iisRowIdx))
+			if colIndex != nil && len(st.iisColIdx) > 0 {
+				copy(unsafe.Slice(colIndex, len(st.cols)), st.iisColIdx)
+			}
+			if colBound != nil && len(st.iisColBound) > 0 {
+				copy(unsafe.Slice(colBound, len(st.cols)), st.iisColBound)
+			}
+			if rowIndex != nil && len(st.iisRowIdx) > 0 {
+				copy(unsafe.Slice(rowIndex, len(st.rows)), st.iisRowIdx)
+			}
+			if rowBound != nil && len(st.iisRowBound) > 0 {
+				copy(unsafe.Slice(rowBound, len(st.rows)), st.iisRowBound)
+			}
+			if colStatus != nil && len(st.iisColStatus) > 0 {
+				copy(unsafe.Slice(colStatus, len(st.cols)), st.iisColStatus)
+			}
+			if rowStatus != nil && len(st.iisRowStatus) > 0 {
+				copy(unsafe.Slice(rowStatus, len(st.rows)), st.iisRowStatus)
+			}
+			return abi.StatusOK
+		},
+		FeasibilityRelaxation: func(h uintptr, gLo, gHi, gRHS float64, lLo, lHi, lRHS *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			st.feasRelaxCalls++
+			rc := st.runRC
+			st.mu.Unlock()
+			return rc
+		},
+		GetPrimalRay: func(h uintptr, hasRay *abi.HighsInt, rayVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if !st.hasPrimalRay {
+				*hasRay = 0
+				return abi.StatusOK
+			}
+			*hasRay = 1
+			if rayVal != nil && len(st.primalRay) > 0 {
+				copy(unsafe.Slice(rayVal, len(st.cols)), st.primalRay)
+			}
+			return abi.StatusOK
+		},
+		GetDualRay: func(h uintptr, hasRay *abi.HighsInt, rayVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if !st.hasDualRay {
+				*hasRay = 0
+				return abi.StatusOK
+			}
+			*hasRay = 1
+			if rayVal != nil && len(st.dualRay) > 0 {
+				copy(unsafe.Slice(rayVal, len(st.rows)), st.dualRay)
+			}
+			return abi.StatusOK
+		},
+		GetDualUnboundednessDirection: func(h uintptr, hasDir *abi.HighsInt, dirVal *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			if !st.hasDualUnbDir {
+				*hasDir = 0
+				return abi.StatusOK
+			}
+			*hasDir = 1
+			if dirVal != nil && len(st.dualUnbDir) > 0 {
+				copy(unsafe.Slice(dirVal, len(st.cols)), st.dualUnbDir)
+			}
 			return abi.StatusOK
 		},
 		GetModelStatus: func(h uintptr) abi.HighsInt {
@@ -1317,5 +1521,181 @@ func TestModelMockBatchModifyDeleteAndMemory(t *testing.T) {
 	}
 	if b.resetSchedulerCalls != 1 || b.resetSchedulerBlocking != 1 {
 		t.Fatalf("resetScheduler = (%d, %d), want (1, 1)", b.resetSchedulerCalls, b.resetSchedulerBlocking)
+	}
+}
+
+func TestModelMockDiagnosticsRaysAndMultiObjective(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+	m, err := lib.NewModel(WithIISStrategy(IISStrategyFromLPRowPriority))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, 10, 1)
+	y, _ := m.AddContinuousVar(0, 10, 2)
+	_, _ = m.AddGE(5, Term{Var: x, Coeff: 1})
+	_, _ = m.AddLE(2, Term{Var: x, Coeff: 1}, Term{Var: y, Coeff: 0})
+	st := b.models[m.handle]
+
+	if st.intOpts["iis_strategy"] != abi.IisStrategyFromLpRowPriority {
+		t.Fatalf("iis_strategy = %d, want %d", st.intOpts["iis_strategy"], abi.IisStrategyFromLpRowPriority)
+	}
+
+	// IIS mapping.
+	st.iisColIdx = []abi.HighsInt{0}
+	st.iisColBound = []abi.HighsInt{abi.IisBoundLower}
+	st.iisRowIdx = []abi.HighsInt{0, 1}
+	st.iisRowBound = []abi.HighsInt{abi.IisBoundLower, abi.IisBoundUpper}
+	st.iisColStatus = []abi.HighsInt{abi.IisStatusInConflict, abi.IisStatusNotInConflict}
+	st.iisRowStatus = []abi.HighsInt{abi.IisStatusInConflict, abi.IisStatusInConflict}
+
+	iis, err := m.IIS()
+	if err != nil {
+		t.Fatalf("IIS: %v", err)
+	}
+	if iis.IsEmpty() || len(iis.Vars) != 1 || iis.Vars[0].Bound != IISBoundLower || len(iis.Constraints) != 2 || iis.VarStatuses[1] != IISStatusNotInConflict {
+		t.Fatalf("unexpected IIS result: %+v", iis)
+	}
+
+	// FeasibilityRelaxation validation & call.
+	if _, err := m.FeasibilityRelaxation(nil, FeasibilityRelaxationSpec{}); !errors.Is(err, ErrInvalidInput) { //nolint:staticcheck
+		t.Fatalf("nil ctx err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := m.FeasibilityRelaxation(context.Background(), FeasibilityRelaxationSpec{GlobalRHSPenalty: math.NaN()}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("NaN penalty err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := m.FeasibilityRelaxation(context.Background(), FeasibilityRelaxationSpec{LocalLowerPenalties: []float64{1}}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("bad local penalty len err = %v, want ErrInvalidInput", err)
+	}
+	st.colValues = []float64{2, 0}
+	st.rowValues = []float64{2, 2}
+	sol, err := m.FeasibilityRelaxation(context.Background(), FeasibilityRelaxationSpec{
+		GlobalLowerPenalty: -1,
+		GlobalUpperPenalty: -1,
+		GlobalRHSPenalty:   1,
+	})
+	if err != nil || !sol.IsOptimal() || st.feasRelaxCalls != 1 {
+		t.Fatalf("FeasibilityRelaxation = (%+v, %v), calls=%d", sol, err, st.feasRelaxCalls)
+	}
+
+	// Rays (absent then present).
+	if ray, ok, err := m.PrimalRay(); err != nil || ok || ray != nil {
+		t.Fatalf("absent PrimalRay = (%v, %v, %v)", ray, ok, err)
+	}
+	st.hasPrimalRay = true
+	st.primalRay = []float64{1, 0}
+	if ray, ok, err := m.PrimalRay(); err != nil || !ok || len(ray) != 2 || ray[0] != 1 {
+		t.Fatalf("present PrimalRay = (%v, %v, %v)", ray, ok, err)
+	}
+	st.hasDualRay = true
+	st.dualRay = []float64{1, -1}
+	if ray, ok, err := m.DualRay(); err != nil || !ok || len(ray) != 2 || ray[1] != -1 {
+		t.Fatalf("present DualRay = (%v, %v, %v)", ray, ok, err)
+	}
+	st.hasDualUnbDir = true
+	st.dualUnbDir = []float64{0.5, -0.5}
+	if dir, ok, err := m.DualUnboundednessDirection(); err != nil || !ok || len(dir) != 2 || dir[0] != 0.5 {
+		t.Fatalf("present DualUnboundednessDirection = (%v, %v, %v)", dir, ok, err)
+	}
+
+	// Multi-objective validation and row-major packing.
+	if err := m.AddLinearObjective(LinearObjective{Weight: 0, Coeffs: []float64{1, 2}}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("zero weight err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.AddLinearObjective(LinearObjective{Weight: 1, Coeffs: []float64{1}}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("bad coeffs len err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.SetLinearObjectives(
+		LinearObjective{Weight: -1, Offset: 0, Coeffs: []float64{10, 20}, AbsTolerance: 0.5, RelTolerance: 0.01, Priority: 2},
+		LinearObjective{Weight: 1, Offset: 1, Coeffs: []float64{3, 4}, AbsTolerance: 0, RelTolerance: 0, Priority: 1},
+	); err != nil {
+		t.Fatalf("SetLinearObjectives: %v", err)
+	}
+	if len(st.linearObjs) != 2 || st.linearObjs[0].Coeffs[1] != 20 || st.linearObjs[1].Coeffs[0] != 3 || st.linearObjs[0].Priority != 2 {
+		t.Fatalf("unexpected linearObjs: %+v", st.linearObjs)
+	}
+	if err := m.ClearLinearObjectives(); err != nil {
+		t.Fatalf("ClearLinearObjectives: %v", err)
+	}
+	if len(st.linearObjs) != 0 {
+		t.Fatalf("expected linearObjs cleared, got %d", len(st.linearObjs))
+	}
+}
+
+func TestModelMockUserCallbacksAndPanicRecovery(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, 10, 1)
+	y, _ := m.AddContinuousVar(0, 10, 2)
+
+	// Validation.
+	if err := m.SetCallback(nil, CallbackLogging); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nil fn err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.SetCallback(func(CallbackEvent, *CallbackAction) {}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("no types err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.SetCallback(func(CallbackEvent, *CallbackAction) {}, CallbackTypeUnknown); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid type err = %v, want ErrInvalidInput", err)
+	}
+
+	// Verify extractCallbackEvent & CallbackAction scoping.
+	var (
+		runTime = 1.25
+		mipNode = int64(42)
+		mipGap  = 0.05
+		mipSol  = []float64{3.0, 4.0}
+	)
+	items := map[string]unsafe.Pointer{
+		abi.CallbackDataOutRunningTime:  unsafe.Pointer(&runTime),
+		abi.CallbackDataOutMipNodeCount: unsafe.Pointer(&mipNode),
+		abi.CallbackDataOutMipGap:       unsafe.Pointer(&mipGap),
+		abi.CallbackDataOutMipSolution:  unsafe.Pointer(&mipSol[0]),
+	}
+	ev := extractCallbackEvent(b.api, abi.CallbackMipImprovingSolution, "new incumbent", unsafe.Pointer(&items), 2)
+	if ev.Type != CallbackMipImprovingSolution || ev.Message != "new incumbent" || ev.RunningTime != 1.25 || ev.MIPNodeCount != 42 || ev.MIPGap != 0.05 {
+		t.Fatalf("unexpected extracted CallbackEvent: %+v", ev)
+	}
+	if len(ev.MIPSolution) != 2 || ev.MIPSolution[0] != 3.0 || ev.MIPSolution[1] != 4.0 {
+		t.Fatalf("unexpected MIPSolution copy: %v", ev.MIPSolution)
+	}
+
+	dataIn := &abi.CallbackDataIn{}
+	act := &CallbackAction{active: true, api: b.api, dataIn: dataIn, numCol: 2}
+	if err := act.SetSolution([]float64{1, 2}); err != nil {
+		t.Fatalf("action.SetSolution: %v", err)
+	}
+	if err := act.SetSparseSolution(VarValue{Var: x, Value: 1}, VarValue{Var: y, Value: 2}); err != nil {
+		t.Fatalf("action.SetSparseSolution: %v", err)
+	}
+	if err := act.RepairSolution(); err != nil {
+		t.Fatalf("action.RepairSolution: %v", err)
+	}
+	act.Interrupt()
+	if dataIn.UserInterrupt != 1 {
+		t.Fatalf("UserInterrupt = %d, want 1", dataIn.UserInterrupt)
+	}
+	act.invalidate()
+	if err := act.SetSolution([]float64{1, 2}); !errors.Is(err, ErrClosed) {
+		t.Fatalf("post-invalidate SetSolution err = %v, want ErrClosed", err)
+	}
+	if err := act.RepairSolution(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("post-invalidate RepairSolution err = %v, want ErrClosed", err)
+	}
+
+	// ClearCallback succeeds cleanly.
+	if err := m.SetCallback(func(CallbackEvent, *CallbackAction) {}, CallbackLogging); err != nil {
+		t.Fatalf("SetCallback: %v", err)
+	}
+	if err := m.ClearCallback(); err != nil {
+		t.Fatalf("ClearCallback: %v", err)
 	}
 }

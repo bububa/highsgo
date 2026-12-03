@@ -75,6 +75,13 @@ func WithParallel(mode string) ModelOption {
 	}
 }
 
+// WithIISStrategy sets HiGHS's IIS computation strategy (iis_strategy).
+func WithIISStrategy(strategy IISStrategy) ModelOption {
+	return func(m *Model) error {
+		return m.SetIISStrategy(strategy)
+	}
+}
+
 // SetTimeLimit sets the solver time limit in seconds. Negative durations return ErrInvalidInput.
 func (m *Model) SetTimeLimit(d time.Duration) error {
 	if d < 0 {
@@ -118,6 +125,15 @@ func (m *Model) SetRandomSeed(seed int) error {
 		return fmt.Errorf("%w: random_seed must be in [0, %d], got %d", ErrInvalidInput, math.MaxInt32, seed)
 	}
 	return m.SetOptionInt("random_seed", seed)
+}
+
+// SetIISStrategy sets the IIS computation strategy (iis_strategy).
+func (m *Model) SetIISStrategy(strategy IISStrategy) error {
+	v, ok := strategy.toABI()
+	if !ok {
+		return fmt.Errorf("%w: invalid IISStrategy %v", ErrInvalidInput, strategy)
+	}
+	return m.SetOptionInt("iis_strategy", int(v))
 }
 
 // SetOptionBool sets a boolean HiGHS option by name.

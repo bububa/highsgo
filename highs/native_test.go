@@ -1011,3 +1011,300 @@ func TestNativeBatchModifyDeleteAndMemory(t *testing.T) {
 		t.Fatalf("ResetThreadScheduler on pinned OS thread failed: %v", err)
 	}
 }
+
+func TestNativeIISAndFeasibilityRelaxation(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel(highs.WithIISStrategy(highs.IISStrategyFromLPRowPriority))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	// Infeasible LP: x >= 5 and x <= 2, plus unrelated non-conflicting constraint y <= 10.
+	x, _ := m.AddContinuousVar(0, 100, 1)
+	y, _ := m.AddContinuousVar(0, 100, 1)
+	cGe, _ := m.AddGE(5, highs.Term{Var: x, Coeff: 1})
+	cLe, _ := m.AddLE(2, highs.Term{Var: x, Coeff: 1})
+	cOk, _ := m.AddLE(10, highs.Term{Var: y, Coeff: 1})
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve infeasible: %v", err)
+	}
+	if sol.Status != highs.ModelStatusInfeasible {
+		t.Fatalf("status = %v, want Infeasible", sol.Status)
+	}
+
+	iis, err := m.IIS()
+	if err != nil {
+		t.Fatalf("IIS: %v", err)
+	}
+	if iis.IsEmpty() {
+		t.Fatal("expected non-empty IIS on infeasible LP")
+	}
+	foundGe, foundLe, foundOk := false, false, false
+	for _, c := range iis.Constraints {
+		switch c.Constraint {
+		case cGe:
+			foundGe = true
+		case cLe:
+			foundLe = true
+		case cOk:
+			foundOk = true
+		}
+	}
+	if !foundGe || !foundLe || foundOk {
+		t.Fatalf("IIS constraints = %+v, want cGe(%d) and cLe(%d) without cOk(%d)", iis.Constraints, cGe, cLe, cOk)
+	}
+
+	// FeasibilityRelaxation: forbid bound violations, penalize RHS violations with weight 1.
+	// HiGHS populates the relaxed primal solution (x in [2, 5]) while preserving
+	// the original model's ModelStatus (Infeasible).
+	relSol, err := m.FeasibilityRelaxation(context.Background(), highs.FeasibilityRelaxationSpec{
+		GlobalLowerPenalty: -1,
+		GlobalUpperPenalty: -1,
+		GlobalRHSPenalty:   1,
+	})
+	if err != nil {
+		t.Fatalf("FeasibilityRelaxation: %v", err)
+	}
+	if !relSol.HasPrimalSolution() {
+		t.Fatalf("FeasibilityRelaxation expected HasPrimalSolution=true, got %+v", relSol)
+	}
+	if relSol.Value(x) < 2-1e-5 || relSol.Value(x) > 5+1e-5 {
+		t.Fatalf("relaxed x = %v, want in [2, 5]", relSol.Value(x))
+	}
+}
+
+func TestNativePrimalAndDualRays(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	// 1. DualRay & DualUnboundednessDirection on infeasible LP.
+	mInf, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel infeasible: %v", err)
+	}
+	defer mInf.Close()
+	x, _ := mInf.AddContinuousVar(0, 10, 1)
+	_, _ = mInf.AddGE(5, highs.Term{Var: x, Coeff: 1})
+	_, _ = mInf.AddLE(2, highs.Term{Var: x, Coeff: 1})
+	solInf, err := mInf.Solve(context.Background())
+	if err != nil || solInf.Status != highs.ModelStatusInfeasible {
+		t.Fatalf("Solve infeasible = (%+v, %v)", solInf, err)
+	}
+
+	dualRay, hasDual, err := mInf.DualRay()
+	if err != nil {
+		t.Fatalf("DualRay: %v", err)
+	}
+	if !hasDual || len(dualRay) != 2 {
+		t.Fatalf("DualRay = (%v, %v), want hasDual=true len=2", dualRay, hasDual)
+	}
+	if math.Abs(dualRay[0])+math.Abs(dualRay[1]) < 1e-6 {
+		t.Fatalf("expected non-zero dual ray, got %v", dualRay)
+	}
+
+	if _, _, err := mInf.DualUnboundednessDirection(); err != nil {
+		t.Fatalf("DualUnboundednessDirection: %v", err)
+	}
+
+	// 2. PrimalRay on unbounded LP (with presolve off and a constraint so simplex produces the ray).
+	mUnb, err := lib.NewModel(highs.WithPresolve("off"))
+	if err != nil {
+		t.Fatalf("NewModel unbounded: %v", err)
+	}
+	defer mUnb.Close()
+	u, _ := mUnb.AddContinuousVar(0, math.Inf(1), -1)
+	v, _ := mUnb.AddContinuousVar(0, math.Inf(1), -1)
+	_, _ = mUnb.AddGE(1, highs.Term{Var: u, Coeff: 1}, highs.Term{Var: v, Coeff: 1})
+	solUnb, err := mUnb.Solve(context.Background())
+	if err != nil || (solUnb.Status != highs.ModelStatusUnbounded && solUnb.Status != highs.ModelStatusUnboundedOrInfeasible) {
+		t.Fatalf("Solve unbounded = (%+v, %v)", solUnb, err)
+	}
+
+	primalRay, hasPrimal, err := mUnb.PrimalRay()
+	if err != nil {
+		t.Fatalf("PrimalRay: %v", err)
+	}
+	if !hasPrimal || len(primalRay) != 2 || primalRay[0]+primalRay[1] <= 0 {
+		t.Fatalf("PrimalRay = (%v, %v), want positive ray along (u, v)", primalRay, hasPrimal)
+	}
+}
+
+func TestNativeMultiObjectiveLexicographic(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	// Feasible region: x + y <= 10, x, y in [0, 10].
+	// Priority 2 (higher): maximize x + y  (weight = -1, coeffs = [1, 1], optimal value = 10 on line x+y=10).
+	// Priority 1 (lower):  minimize x      (weight = +1, coeffs = [1, 0], breaks tie to x=0, y=10).
+	x, _ := m.AddContinuousVar(0, 10, 0)
+	y, _ := m.AddContinuousVar(0, 10, 0)
+	_, _ = m.AddLE(10, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+
+	err = m.SetLinearObjectives(
+		highs.LinearObjective{
+			Weight:       -1,
+			Offset:       0,
+			Coeffs:       []float64{1, 1},
+			AbsTolerance: 0,
+			RelTolerance: 0,
+			Priority:     2,
+		},
+		highs.LinearObjective{
+			Weight:       1,
+			Offset:       0,
+			Coeffs:       []float64{1, 0},
+			AbsTolerance: 0,
+			RelTolerance: 0,
+			Priority:     1,
+		},
+	)
+	if err != nil {
+		t.Fatalf("SetLinearObjectives: %v", err)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve multi-objective: %v", err)
+	}
+	if !sol.IsOptimal() {
+		t.Fatalf("multi-objective status = %v, want Optimal", sol.Status)
+	}
+	assertNear(t, "lex x", sol.Value(x), 0.0, 1e-6)
+	assertNear(t, "lex y", sol.Value(y), 10.0, 1e-6)
+
+	// ClearLinearObjectives restores normal single-objective optimization (min 5x + 1y -> x=0, y=0).
+	if err := m.ClearLinearObjectives(); err != nil {
+		t.Fatalf("ClearLinearObjectives: %v", err)
+	}
+	if err := m.SetVarsCost([]highs.Var{x, y}, []float64{5, 1}); err != nil {
+		t.Fatalf("SetVarsCost: %v", err)
+	}
+	solSingle, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve after ClearLinearObjectives: %v", err)
+	}
+	assertNear(t, "single-obj", solSingle.Objective, 0.0, 1e-6)
+}
+
+func TestNativeUserCallbacks(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	// 1. Logging callback (explicit output_flag=true + log_to_console=false keeps stdout quiet).
+	t.Run("LoggingStream", func(t *testing.T) {
+		m, err := lib.NewModel(highs.WithOutputFlag(true))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		defer m.Close()
+		if err := m.SetOptionBool("log_to_console", false); err != nil {
+			t.Fatalf("SetOptionBool log_to_console: %v", err)
+		}
+
+		x, _ := m.AddContinuousVar(0, math.Inf(1), 2)
+		y, _ := m.AddContinuousVar(0, math.Inf(1), 3)
+		_, _ = m.AddGE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+
+		var mu sync.Mutex
+		var logs []string
+		err = m.SetCallback(func(ev highs.CallbackEvent, _ *highs.CallbackAction) {
+			if ev.Type == highs.CallbackLogging && ev.Message != "" {
+				mu.Lock()
+				logs = append(logs, ev.Message)
+				mu.Unlock()
+			}
+		}, highs.CallbackLogging)
+		if err != nil {
+			t.Fatalf("SetCallback: %v", err)
+		}
+
+		sol, err := m.Solve(context.Background())
+		if err != nil || !sol.IsOptimal() {
+			t.Fatalf("Solve with logging callback = (%+v, %v)", sol, err)
+		}
+		mu.Lock()
+		nLogs := len(logs)
+		mu.Unlock()
+		if nLogs == 0 {
+			t.Fatal("expected CallbackLogging to receive at least one log line")
+		}
+	})
+
+	// 2. MIP progress callback + user action.Interrupt().
+	t.Run("MIPInterruptViaCallback", func(t *testing.T) {
+		m := buildHardMIP(t, lib, highs.WithTimeLimit(30*time.Second), highs.WithRandomSeed(19))
+		defer m.Close()
+
+		var mu sync.Mutex
+		var calls int
+		var sawPositiveTime bool
+		err := m.SetCallback(func(ev highs.CallbackEvent, action *highs.CallbackAction) {
+			mu.Lock()
+			calls++
+			if ev.RunningTime >= 0 {
+				sawPositiveTime = true
+			}
+			mu.Unlock()
+			action.Interrupt()
+		}, highs.CallbackMipInterrupt, highs.CallbackMipImprovingSolution)
+		if err != nil {
+			t.Fatalf("SetCallback: %v", err)
+		}
+
+		sol, err := m.Solve(context.Background())
+		if err != nil {
+			t.Fatalf("Solve interrupted by user callback returned error: %v", err)
+		}
+		if sol.Status != highs.ModelStatusInterrupt && sol.Status != highs.ModelStatusHighsInterrupt {
+			t.Fatalf("status = %v, want Interrupt", sol.Status)
+		}
+		mu.Lock()
+		gotCalls := calls
+		gotTime := sawPositiveTime
+		mu.Unlock()
+		if gotCalls == 0 || !gotTime {
+			t.Fatalf("expected callback invocations with telemetry, got calls=%d time=%v", gotCalls, gotTime)
+		}
+	})
+
+	// 3. Panic inside user callback is safely recovered at FFI boundary,
+	//    tears down cleanly, unlocks Model, and re-panics safely in Go.
+	t.Run("PanicRecoveryAcrossFFI", func(t *testing.T) {
+		m := buildHardMIP(t, lib, highs.WithTimeLimit(30*time.Second), highs.WithRandomSeed(23))
+		defer m.Close()
+
+		if err := m.SetCallback(func(highs.CallbackEvent, *highs.CallbackAction) {
+			panic("user callback boom")
+		}, highs.CallbackMipInterrupt); err != nil {
+			t.Fatalf("SetCallback: %v", err)
+		}
+
+		var caught any
+		func() {
+			defer func() {
+				caught = recover()
+			}()
+			_, _ = m.Solve(context.Background())
+		}()
+
+		if caught != "user callback boom" {
+			t.Fatalf("recovered panic = %v, want %q", caught, "user callback boom")
+		}
+
+		// Verify Model mutex was released and model remains usable after callback panic.
+		if err := m.ClearCallback(); err != nil {
+			t.Fatalf("ClearCallback after panic: %v", err)
+		}
+		if err := m.SetTimeLimit(20 * time.Millisecond); err != nil {
+			t.Fatalf("SetTimeLimit after panic: %v", err)
+		}
+		if _, err := m.Solve(context.Background()); err != nil {
+			t.Fatalf("Solve after panic recovery failed: %v", err)
+		}
+	})
+}

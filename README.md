@@ -83,6 +83,10 @@ func main() {
 | Warm start & LP basis | Supported | `SetSolution`, `SetSparseSolution`, `Basis`, `SetBasis`, `SetLogicalBasis` |
 | Model / solution / options file I/O & naming | Supported | `ReadModel`, `WriteModel`, `WritePresolvedModel`, `WriteSolution*`, `Read/WriteOptions*`, `Set*Name` / `*ByName` |
 | Long-running memory reclamation | Supported | `Model.ReleaseMemory`, `Library.ResetThreadScheduler` (requires `runtime.LockOSThread`) |
+| Infeasibility diagnostics & relaxation | Supported | `Model.IIS`, `WithIISStrategy`, `Model.FeasibilityRelaxation` |
+| Primal & dual certificate rays | Supported | `Model.PrimalRay`, `Model.DualRay`, `Model.DualUnboundednessDirection` |
+| Multi-objective lexicographic optimization | Supported | `Model.AddLinearObjective`, `Model.SetLinearObjectives`, `Model.ClearLinearObjectives` |
+| User callbacks (logs, MIP progress, solution injection) | Supported | `Model.SetCallback`, `Model.ClearCallback`, `CallbackAction` |
 | Solver options (typed + generic) | Supported | `WithTimeLimit`, `WithThreads`, `WithOutputFlag`, `WithMIPRelGap`, `SetOption*` / `GetOption*` |
 | Context deadlines & cooperative cancel | Supported | `Solve(ctx)` (`time_limit` + `Highs_setCallback` interrupt) |
 | Verified local discovery & auto-download | Supported | `AutoLoad(ctx, dir, opts...)`, `Load(path, sha256)` |

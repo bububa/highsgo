@@ -2,17 +2,20 @@
 
 package abi
 
-import "sync/atomic"
+import "unsafe"
 
 // CallbackDataIn mirrors the prefix of C struct HighsCallbackDataIn.
 type CallbackDataIn struct {
 	UserInterrupt int32
 }
 
-// InterruptCallbackPtr returns 0 on unsupported platforms.
-func InterruptCallbackPtr() uintptr { return 0 }
+// CallbackHandler receives dispatched HiGHS callback invocations on the Go side.
+type CallbackHandler func(callbackType HighsInt, message string, dataOut unsafe.Pointer, dataIn *CallbackDataIn)
 
-// RegisterInterruptFlag returns a no-op registration on unsupported platforms.
-func RegisterInterruptFlag(*atomic.Bool) (uintptr, func()) {
+// CallbackTrampolinePtr returns 0 on unsupported platforms.
+func CallbackTrampolinePtr() uintptr { return 0 }
+
+// RegisterCallback returns a no-op registration on unsupported platforms.
+func RegisterCallback(CallbackHandler) (uintptr, func()) {
 	return 0, func() {}
 }

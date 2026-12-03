@@ -551,3 +551,283 @@ func (s *Solution) RowDual(c Constraint) float64 {
 	}
 	return s.RowDuals[c]
 }
+
+// IISStrategy selects the algorithm strategy for Model.IIS.
+type IISStrategy int
+
+const (
+	IISStrategyLight IISStrategy = iota
+	IISStrategyFromLPRowPriority
+	IISStrategyFromLPColPriority
+)
+
+func (s IISStrategy) toABI() (abi.HighsInt, bool) {
+	switch s {
+	case IISStrategyLight:
+		return abi.IisStrategyLight, true
+	case IISStrategyFromLPRowPriority:
+		return abi.IisStrategyFromLpRowPriority, true
+	case IISStrategyFromLPColPriority:
+		return abi.IisStrategyFromLpColPriority, true
+	default:
+		return 0, false
+	}
+}
+
+// IISBoundStatus indicates which bound of a variable or constraint participates in an IIS.
+type IISBoundStatus int
+
+const (
+	IISBoundUnknown IISBoundStatus = iota
+	IISBoundFree
+	IISBoundLower
+	IISBoundUpper
+	IISBoundBoxed
+)
+
+func (b IISBoundStatus) String() string {
+	switch b {
+	case IISBoundFree:
+		return "Free"
+	case IISBoundLower:
+		return "Lower"
+	case IISBoundUpper:
+		return "Upper"
+	case IISBoundBoxed:
+		return "Boxed"
+	default:
+		return "Unknown"
+	}
+}
+
+func iisBoundFromABI(v abi.HighsInt) IISBoundStatus {
+	switch v {
+	case abi.IisBoundFree:
+		return IISBoundFree
+	case abi.IisBoundLower:
+		return IISBoundLower
+	case abi.IisBoundUpper:
+		return IISBoundUpper
+	case abi.IisBoundBoxed:
+		return IISBoundBoxed
+	default:
+		return IISBoundUnknown
+	}
+}
+
+// IISStatus indicates whether a variable or constraint is in conflict in an IIS.
+type IISStatus int
+
+const (
+	IISStatusUnknown IISStatus = iota
+	IISStatusNotInConflict
+	IISStatusMaybeInConflict
+	IISStatusInConflict
+)
+
+func (s IISStatus) String() string {
+	switch s {
+	case IISStatusNotInConflict:
+		return "NotInConflict"
+	case IISStatusMaybeInConflict:
+		return "MaybeInConflict"
+	case IISStatusInConflict:
+		return "InConflict"
+	default:
+		return "Unknown"
+	}
+}
+
+func iisStatusFromABI(v abi.HighsInt) IISStatus {
+	switch v {
+	case abi.IisStatusNotInConflict:
+		return IISStatusNotInConflict
+	case abi.IisStatusMaybeInConflict:
+		return IISStatusMaybeInConflict
+	case abi.IisStatusInConflict:
+		return IISStatusInConflict
+	default:
+		return IISStatusUnknown
+	}
+}
+
+// IISVar identifies a variable and its conflicting bound in an IIS.
+type IISVar struct {
+	Var   Var
+	Bound IISBoundStatus
+}
+
+// IISConstraint identifies a constraint and its conflicting bound in an IIS.
+type IISConstraint struct {
+	Constraint Constraint
+	Bound      IISBoundStatus
+}
+
+// IISResult holds the Go-owned irreducible infeasibility subsystem returned by Model.IIS.
+type IISResult struct {
+	Vars               []IISVar
+	Constraints        []IISConstraint
+	VarStatuses        []IISStatus
+	ConstraintStatuses []IISStatus
+}
+
+// IsEmpty reports whether no IIS conflicts were identified.
+func (r *IISResult) IsEmpty() bool {
+	return r == nil || (len(r.Vars) == 0 && len(r.Constraints) == 0)
+}
+
+// FeasibilityRelaxationSpec configures bound and RHS violation penalties for
+// Model.FeasibilityRelaxation.
+//
+// Negative penalty values forbid violating the corresponding bound or RHS;
+// positive values weight the L1 violation penalty; zero allows free violation.
+// Any nil Local* slice falls back to the corresponding Global* penalty.
+type FeasibilityRelaxationSpec struct {
+	GlobalLowerPenalty  float64
+	GlobalUpperPenalty  float64
+	GlobalRHSPenalty    float64
+	LocalLowerPenalties []float64
+	LocalUpperPenalties []float64
+	LocalRHSPenalties   []float64
+}
+
+// LinearObjective defines one objective for multi-objective lexicographic
+// optimization via AddLinearObjective or SetLinearObjectives.
+//
+// Weight must be finite and non-zero; its sign selects minimization (> 0) or
+// maximization (< 0) during lexicographic optimization. Higher Priority values
+// are optimized first; AbsTolerance and RelTolerance bound allowed degradation
+// of higher-priority objectives when optimizing lower-priority ones.
+type LinearObjective struct {
+	Weight       float64
+	Offset       float64
+	Coeffs       []float64
+	AbsTolerance float64
+	RelTolerance float64
+	Priority     int
+}
+
+// CallbackType selects which HiGHS solver callback events to receive.
+type CallbackType int
+
+const (
+	CallbackTypeUnknown CallbackType = iota
+	CallbackLogging
+	CallbackSimplexInterrupt
+	CallbackIpmInterrupt
+	CallbackMipSolution
+	CallbackMipImprovingSolution
+	CallbackMipLogging
+	CallbackMipInterrupt
+	CallbackMipUserSolution
+	CallbackQpFirstFeasiblePoint
+	CallbackQpInterrupt
+)
+
+func (c CallbackType) String() string {
+	switch c {
+	case CallbackLogging:
+		return "Logging"
+	case CallbackSimplexInterrupt:
+		return "SimplexInterrupt"
+	case CallbackIpmInterrupt:
+		return "IpmInterrupt"
+	case CallbackMipSolution:
+		return "MipSolution"
+	case CallbackMipImprovingSolution:
+		return "MipImprovingSolution"
+	case CallbackMipLogging:
+		return "MipLogging"
+	case CallbackMipInterrupt:
+		return "MipInterrupt"
+	case CallbackMipUserSolution:
+		return "MipUserSolution"
+	case CallbackQpFirstFeasiblePoint:
+		return "QpFirstFeasiblePoint"
+	case CallbackQpInterrupt:
+		return "QpInterrupt"
+	default:
+		return fmt.Sprintf("CallbackType(%d)", int(c))
+	}
+}
+
+func (c CallbackType) toABI() (abi.HighsInt, bool) {
+	switch c {
+	case CallbackLogging:
+		return abi.CallbackLogging, true
+	case CallbackSimplexInterrupt:
+		return abi.CallbackSimplexInterrupt, true
+	case CallbackIpmInterrupt:
+		return abi.CallbackIpmInterrupt, true
+	case CallbackMipSolution:
+		return abi.CallbackMipSolution, true
+	case CallbackMipImprovingSolution:
+		return abi.CallbackMipImprovingSolution, true
+	case CallbackMipLogging:
+		return abi.CallbackMipLogging, true
+	case CallbackMipInterrupt:
+		return abi.CallbackMipInterrupt, true
+	case CallbackMipUserSolution:
+		return abi.CallbackMipUserSolution, true
+	case CallbackQpFirstFeasiblePoint:
+		return abi.CallbackQpFirstFeasiblePoint, true
+	case CallbackQpInterrupt:
+		return abi.CallbackQpInterrupt, true
+	default:
+		return 0, false
+	}
+}
+
+func callbackTypeFromABI(v abi.HighsInt) CallbackType {
+	switch v {
+	case abi.CallbackLogging:
+		return CallbackLogging
+	case abi.CallbackSimplexInterrupt:
+		return CallbackSimplexInterrupt
+	case abi.CallbackIpmInterrupt:
+		return CallbackIpmInterrupt
+	case abi.CallbackMipSolution:
+		return CallbackMipSolution
+	case abi.CallbackMipImprovingSolution:
+		return CallbackMipImprovingSolution
+	case abi.CallbackMipLogging:
+		return CallbackMipLogging
+	case abi.CallbackMipInterrupt:
+		return CallbackMipInterrupt
+	case abi.CallbackMipUserSolution:
+		return CallbackMipUserSolution
+	case abi.CallbackQpFirstFeasiblePoint:
+		return CallbackQpFirstFeasiblePoint
+	case abi.CallbackQpInterrupt:
+		return CallbackQpInterrupt
+	default:
+		return CallbackTypeUnknown
+	}
+}
+
+// CallbackEvent is a Go-owned snapshot of HiGHS callback telemetry.
+// All fields and slices are safe to retain after the callback returns.
+type CallbackEvent struct {
+	Type                 CallbackType
+	Message              string
+	LogType              int
+	RunningTime          float64
+	SimplexIterations    int
+	IPMIterations        int
+	PDLPIterations       int
+	QPASMIterations      int
+	Objective            float64
+	MIPNodeCount         int64
+	MIPTotalLPIterations int64
+	MIPPrimalBound       float64
+	MIPDualBound         float64
+	MIPGap               float64
+	MIPSolution          []float64
+	QPSolution           []float64
+}
+
+// CallbackFunc handles HiGHS solver events during Model.Solve or
+// Model.FeasibilityRelaxation.
+//
+// action is valid only for the duration of the callback invocation.
+type CallbackFunc func(event CallbackEvent, action *CallbackAction)

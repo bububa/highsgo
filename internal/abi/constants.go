@@ -120,3 +120,43 @@ const (
 	CallbackQpFirstFeasiblePoint     HighsInt = 10
 	CallbackQpInterrupt              HighsInt = 11
 )
+
+// IIS strategy constants (kHighsIisStrategy* in highs_c_api.h v1.16.0).
+const (
+	IisStrategyLight             HighsInt = 0
+	IisStrategyFromLpRowPriority HighsInt = 6
+	IisStrategyFromLpColPriority HighsInt = 14
+)
+
+// IIS bound status constants (kHighsIisBound* in highs_c_api.h v1.16.0).
+const (
+	IisBoundFree  HighsInt = 1
+	IisBoundLower HighsInt = 2
+	IisBoundUpper HighsInt = 3
+	IisBoundBoxed HighsInt = 4
+)
+
+// IIS conflict status constants (kHighsIisStatus* in highs_c_api.h v1.16.0).
+const (
+	IisStatusNotInConflict   HighsInt = -1
+	IisStatusMaybeInConflict HighsInt = 0
+	IisStatusInConflict      HighsInt = 1
+)
+
+// Callback data-out item names for Highs_getCallbackDataOutItem.
+const (
+	CallbackDataOutLogType               = "log_type"
+	CallbackDataOutRunningTime           = "running_time"
+	CallbackDataOutSimplexIterationCount = "simplex_iteration_count"
+	CallbackDataOutIpmIterationCount     = "ipm_iteration_count"
+	CallbackDataOutPdlpIterationCount    = "pdlp_iteration_count"
+	CallbackDataOutQpasmIterationCount   = "qpasm_iteration_count"
+	CallbackDataOutObjectiveValue        = "objective_function_value"
+	CallbackDataOutMipNodeCount          = "mip_node_count"
+	CallbackDataOutMipTotalLpIterations  = "mip_total_lp_iterations"
+	CallbackDataOutMipPrimalBound        = "mip_primal_bound"
+	CallbackDataOutMipDualBound          = "mip_dual_bound"
+	CallbackDataOutMipGap                = "mip_gap"
+	CallbackDataOutMipSolution           = "mip_solution"
+	CallbackDataOutQpSolution            = "qp_solution"
+)
