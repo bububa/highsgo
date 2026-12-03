@@ -62,6 +62,26 @@ func (l *Library) Path() string {
 	return l.path
 }
 
+// ResetThreadScheduler releases memory held by HiGHS's thread-local scheduler
+// owned by the calling OS thread.
+//
+// WARNING: Because Go goroutines migrate freely across OS threads, callers MUST
+// pin the goroutine with runtime.LockOSThread() before running solves on that
+// thread and calling ResetThreadScheduler on the same thread, and MUST ensure
+// no Solve/presolve is currently active on that OS thread. Calling this from a
+// worker thread or during an active solve may crash the process.
+func (l *Library) ResetThreadScheduler(blocking bool) error {
+	if l == nil || l.api == nil {
+		return fmt.Errorf("%w: nil Library", ErrInvalidInput)
+	}
+	var b abi.HighsInt
+	if blocking {
+		b = 1
+	}
+	l.api.ResetThreadScheduler(b)
+	return nil
+}
+
 // NewModel creates a new isolated HiGHS optimization model.
 //
 // Sane defaults are applied automatically before opts:

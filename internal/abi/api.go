@@ -39,6 +39,10 @@ type API struct {
 	ClearModel func(highs uintptr) HighsInt
 	// ClearSolver clears solution data on a borrowed handle.
 	ClearSolver func(highs uintptr) HighsInt
+	// ReleaseMemory clears solver state and shrinks internal vectors on a borrowed handle.
+	ReleaseMemory func(highs uintptr) HighsInt
+	// ResetThreadScheduler releases thread-local scheduler resources on the calling OS thread.
+	ResetThreadScheduler func(blocking HighsInt)
 
 	// Incremental & batch model construction.
 	// All array pointers are borrowed for the duration of the call.
@@ -57,15 +61,45 @@ type API struct {
 	) HighsInt
 	PassHessian func(highs uintptr, dim, numNz, format HighsInt, start, index *HighsInt, value *float64) HighsInt
 
-	// Model modification.
-	// highs is a borrowed handle.
-	ChangeObjectiveSense  func(highs uintptr, sense HighsInt) HighsInt
-	ChangeObjectiveOffset func(highs uintptr, offset float64) HighsInt
-	ChangeColIntegrality  func(highs uintptr, col, integrality HighsInt) HighsInt
-	ChangeColCost         func(highs uintptr, col HighsInt, cost float64) HighsInt
-	ChangeColBounds       func(highs uintptr, col HighsInt, lower, upper float64) HighsInt
-	ChangeRowBounds       func(highs uintptr, row HighsInt, lower, upper float64) HighsInt
-	ChangeCoeff           func(highs uintptr, row, col HighsInt, value float64) HighsInt
+	// Model modification (single & bulk) and deletion.
+	// highs and all slice pointers are borrowed for the duration of the call.
+	ChangeObjectiveSense       func(highs uintptr, sense HighsInt) HighsInt
+	ChangeObjectiveOffset      func(highs uintptr, offset float64) HighsInt
+	ChangeColIntegrality       func(highs uintptr, col, integrality HighsInt) HighsInt
+	ChangeColsIntegralityBySet func(highs uintptr, numSetEntries HighsInt, set, integrality *HighsInt) HighsInt
+	ClearIntegrality           func(highs uintptr) HighsInt
+	ChangeColCost              func(highs uintptr, col HighsInt, cost float64) HighsInt
+	ChangeColsCostBySet        func(highs uintptr, numSetEntries HighsInt, set *HighsInt, cost *float64) HighsInt
+	ChangeColBounds            func(highs uintptr, col HighsInt, lower, upper float64) HighsInt
+	ChangeColsBoundsBySet      func(highs uintptr, numSetEntries HighsInt, set *HighsInt, lower, upper *float64) HighsInt
+	ChangeRowBounds            func(highs uintptr, row HighsInt, lower, upper float64) HighsInt
+	ChangeRowsBoundsBySet      func(highs uintptr, numSetEntries HighsInt, set *HighsInt, lower, upper *float64) HighsInt
+	ChangeCoeff                func(highs uintptr, row, col HighsInt, value float64) HighsInt
+	DeleteColsByRange          func(highs uintptr, fromCol, toCol HighsInt) HighsInt
+	DeleteColsBySet            func(highs uintptr, numSetEntries HighsInt, set *HighsInt) HighsInt
+	DeleteRowsByRange          func(highs uintptr, fromRow, toRow HighsInt) HighsInt
+	DeleteRowsBySet            func(highs uintptr, numSetEntries HighsInt, set *HighsInt) HighsInt
+
+	// Model, variable, and constraint naming.
+	// All string pointers and output name buffers (length >= MaxStringLength) are borrowed.
+	PassModelName func(highs uintptr, name *byte) HighsInt
+	PassColName   func(highs uintptr, col HighsInt, name *byte) HighsInt
+	PassRowName   func(highs uintptr, row HighsInt, name *byte) HighsInt
+	GetColName    func(highs uintptr, col HighsInt, name *byte) HighsInt
+	GetRowName    func(highs uintptr, row HighsInt, name *byte) HighsInt
+	GetColByName  func(highs uintptr, name *byte, col *HighsInt) HighsInt
+	GetRowByName  func(highs uintptr, name *byte, row *HighsInt) HighsInt
+
+	// Model, solution, and option file I/O.
+	// All filename pointers are borrowed NUL-terminated C strings.
+	ReadModel              func(highs uintptr, filename *byte) HighsInt
+	WriteModel             func(highs uintptr, filename *byte) HighsInt
+	WritePresolvedModel    func(highs uintptr, filename *byte) HighsInt
+	WriteSolution          func(highs uintptr, filename *byte) HighsInt
+	WriteSolutionPretty    func(highs uintptr, filename *byte) HighsInt
+	ReadOptions            func(highs uintptr, filename *byte) HighsInt
+	WriteOptions           func(highs uintptr, filename *byte) HighsInt
+	WriteOptionsDeviations func(highs uintptr, filename *byte) HighsInt
 
 	// Model dimension queries.
 	// highs is a borrowed handle.
@@ -95,11 +129,18 @@ type API struct {
 	StartCallback func(highs uintptr, callbackType HighsInt) HighsInt
 	StopCallback  func(highs uintptr, callbackType HighsInt) HighsInt
 
-	// Solution and solve info extraction.
-	// All output buffers and info name strings are borrowed for the duration of the call.
+	// Warm start, basis, solution, and solve info extraction.
+	// All output/input buffers and info name strings are borrowed for the duration of the call.
+	// Note: Highs_setSolution takes (col_value, row_value, col_dual, row_dual),
+	// whereas Highs_getSolution takes (col_value, col_dual, row_value, row_dual).
 	GetModelStatus     func(highs uintptr) HighsInt
 	GetObjectiveValue  func(highs uintptr) float64
 	GetSolution        func(highs uintptr, colValue, colDual, rowValue, rowDual *float64) HighsInt
+	SetSolution        func(highs uintptr, colValue, rowValue, colDual, rowDual *float64) HighsInt
+	SetSparseSolution  func(highs uintptr, numEntries HighsInt, index *HighsInt, value *float64) HighsInt
+	GetBasis           func(highs uintptr, colStatus, rowStatus *HighsInt) HighsInt
+	SetBasis           func(highs uintptr, colStatus, rowStatus *HighsInt) HighsInt
+	SetLogicalBasis    func(highs uintptr) HighsInt
 	GetRunTime         func(highs uintptr) float64
 	GetIntInfoValue    func(highs uintptr, info *byte, value *HighsInt) HighsInt
 	GetInt64InfoValue  func(highs uintptr, info *byte, value *int64) HighsInt
@@ -121,12 +162,14 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_getSizeofHighsInt", fptr: &a.GetSizeofHighsInt},
 		{name: "Highs_getInfinity", fptr: &a.GetInfinity},
 
-		// Lifecycle
+		// Lifecycle & memory reclamation
 		{name: "Highs_create", fptr: &a.Create},
 		{name: "Highs_destroy", fptr: &a.Destroy},
 		{name: "Highs_clear", fptr: &a.Clear},
 		{name: "Highs_clearModel", fptr: &a.ClearModel},
 		{name: "Highs_clearSolver", fptr: &a.ClearSolver},
+		{name: "Highs_releaseMemory", fptr: &a.ReleaseMemory},
+		{name: "Highs_resetThreadScheduler", fptr: &a.ResetThreadScheduler},
 
 		// Model construction
 		{name: "Highs_addCol", fptr: &a.AddCol},
@@ -136,14 +179,42 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_passModel", fptr: &a.PassModel},
 		{name: "Highs_passHessian", fptr: &a.PassHessian},
 
-		// Model modification
+		// Model modification & deletion
 		{name: "Highs_changeObjectiveSense", fptr: &a.ChangeObjectiveSense},
 		{name: "Highs_changeObjectiveOffset", fptr: &a.ChangeObjectiveOffset},
 		{name: "Highs_changeColIntegrality", fptr: &a.ChangeColIntegrality},
+		{name: "Highs_changeColsIntegralityBySet", fptr: &a.ChangeColsIntegralityBySet},
+		{name: "Highs_clearIntegrality", fptr: &a.ClearIntegrality},
 		{name: "Highs_changeColCost", fptr: &a.ChangeColCost},
+		{name: "Highs_changeColsCostBySet", fptr: &a.ChangeColsCostBySet},
 		{name: "Highs_changeColBounds", fptr: &a.ChangeColBounds},
+		{name: "Highs_changeColsBoundsBySet", fptr: &a.ChangeColsBoundsBySet},
 		{name: "Highs_changeRowBounds", fptr: &a.ChangeRowBounds},
+		{name: "Highs_changeRowsBoundsBySet", fptr: &a.ChangeRowsBoundsBySet},
 		{name: "Highs_changeCoeff", fptr: &a.ChangeCoeff},
+		{name: "Highs_deleteColsByRange", fptr: &a.DeleteColsByRange},
+		{name: "Highs_deleteColsBySet", fptr: &a.DeleteColsBySet},
+		{name: "Highs_deleteRowsByRange", fptr: &a.DeleteRowsByRange},
+		{name: "Highs_deleteRowsBySet", fptr: &a.DeleteRowsBySet},
+
+		// Naming
+		{name: "Highs_passModelName", fptr: &a.PassModelName},
+		{name: "Highs_passColName", fptr: &a.PassColName},
+		{name: "Highs_passRowName", fptr: &a.PassRowName},
+		{name: "Highs_getColName", fptr: &a.GetColName},
+		{name: "Highs_getRowName", fptr: &a.GetRowName},
+		{name: "Highs_getColByName", fptr: &a.GetColByName},
+		{name: "Highs_getRowByName", fptr: &a.GetRowByName},
+
+		// File I/O
+		{name: "Highs_readModel", fptr: &a.ReadModel},
+		{name: "Highs_writeModel", fptr: &a.WriteModel},
+		{name: "Highs_writePresolvedModel", fptr: &a.WritePresolvedModel},
+		{name: "Highs_writeSolution", fptr: &a.WriteSolution},
+		{name: "Highs_writeSolutionPretty", fptr: &a.WriteSolutionPretty},
+		{name: "Highs_readOptions", fptr: &a.ReadOptions},
+		{name: "Highs_writeOptions", fptr: &a.WriteOptions},
+		{name: "Highs_writeOptionsDeviations", fptr: &a.WriteOptionsDeviations},
 
 		// Model dimension queries
 		{name: "Highs_getNumCol", fptr: &a.GetNumCol},
@@ -167,10 +238,15 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_startCallback", fptr: &a.StartCallback},
 		{name: "Highs_stopCallback", fptr: &a.StopCallback},
 
-		// Solution & info
+		// Warm start, basis, solution & info
 		{name: "Highs_getModelStatus", fptr: &a.GetModelStatus},
 		{name: "Highs_getObjectiveValue", fptr: &a.GetObjectiveValue},
 		{name: "Highs_getSolution", fptr: &a.GetSolution},
+		{name: "Highs_setSolution", fptr: &a.SetSolution},
+		{name: "Highs_setSparseSolution", fptr: &a.SetSparseSolution},
+		{name: "Highs_getBasis", fptr: &a.GetBasis},
+		{name: "Highs_setBasis", fptr: &a.SetBasis},
+		{name: "Highs_setLogicalBasis", fptr: &a.SetLogicalBasis},
 		{name: "Highs_getRunTime", fptr: &a.GetRunTime},
 		{name: "Highs_getIntInfoValue", fptr: &a.GetIntInfoValue},
 		{name: "Highs_getInt64InfoValue", fptr: &a.GetInt64InfoValue},

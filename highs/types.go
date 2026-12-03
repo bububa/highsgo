@@ -337,6 +337,97 @@ type Term struct {
 	Coeff float64
 }
 
+// BasisStatus represents the simplex basis status of a variable or constraint.
+type BasisStatus int
+
+const (
+	BasisStatusUnknown BasisStatus = iota
+	BasisStatusLower
+	BasisStatusBasic
+	BasisStatusUpper
+	BasisStatusZero
+	BasisStatusNonbasic
+)
+
+func (b BasisStatus) String() string {
+	switch b {
+	case BasisStatusLower:
+		return "Lower"
+	case BasisStatusBasic:
+		return "Basic"
+	case BasisStatusUpper:
+		return "Upper"
+	case BasisStatusZero:
+		return "Zero"
+	case BasisStatusNonbasic:
+		return "Nonbasic"
+	default:
+		return fmt.Sprintf("BasisStatus(%d)", int(b))
+	}
+}
+
+func (b BasisStatus) toABI() (abi.HighsInt, bool) {
+	switch b {
+	case BasisStatusLower:
+		return abi.BasisStatusLower, true
+	case BasisStatusBasic:
+		return abi.BasisStatusBasic, true
+	case BasisStatusUpper:
+		return abi.BasisStatusUpper, true
+	case BasisStatusZero:
+		return abi.BasisStatusZero, true
+	case BasisStatusNonbasic:
+		return abi.BasisStatusNonbasic, true
+	default:
+		return 0, false
+	}
+}
+
+func basisStatusFromABI(st abi.HighsInt) BasisStatus {
+	switch st {
+	case abi.BasisStatusLower:
+		return BasisStatusLower
+	case abi.BasisStatusBasic:
+		return BasisStatusBasic
+	case abi.BasisStatusUpper:
+		return BasisStatusUpper
+	case abi.BasisStatusZero:
+		return BasisStatusZero
+	case abi.BasisStatusNonbasic:
+		return BasisStatusNonbasic
+	default:
+		return BasisStatusUnknown
+	}
+}
+
+// Basis holds a Go-owned LP simplex basis snapshot.
+type Basis struct {
+	ColStatus []BasisStatus
+	RowStatus []BasisStatus
+}
+
+// SolutionInput supplies an initial primal and/or dual solution for warm start.
+// Any nil slice is omitted (passed as NULL to HiGHS).
+type SolutionInput struct {
+	ColValues []float64
+	RowValues []float64
+	ColDuals  []float64
+	RowDuals  []float64
+}
+
+// VarValue pairs a variable with an initial primal value for SetSparseSolution.
+type VarValue struct {
+	Var   Var
+	Value float64
+}
+
+// ConstraintSpec describes one linear constraint for batch AddConstraints.
+type ConstraintSpec struct {
+	Lower float64
+	Upper float64
+	Terms []Term
+}
+
 // VarSpec describes a decision variable for AddVarSpec or AddVars.
 type VarSpec struct {
 	Lower float64
@@ -394,6 +485,7 @@ type SolveInfo struct {
 	MIPDualBound         float64
 	PrimalSolutionStatus SolutionStatus
 	DualSolutionStatus   SolutionStatus
+	BasisValid           bool
 }
 
 // Solution holds the Go-owned optimization result returned by Model.Solve.

@@ -83,6 +83,22 @@ func (m *Model) ClearSolver() error {
 	return nil
 }
 
+// ReleaseMemory clears the model and solver state and shrinks retained internal
+// C++ vectors back to the allocator (while preserving solver options). Useful
+// in long-running services that reuse a Model across repeated solves to avoid
+// unbounded RSS growth.
+func (m *Model) ReleaseMemory() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if rc := m.api.ReleaseMemory(m.handle); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_releaseMemory failed", ErrNativeCall)
+	}
+	return nil
+}
+
 // NumVars returns the number of columns (variables) currently in the model.
 func (m *Model) NumVars() (int, error) {
 	m.mu.Lock()
@@ -304,6 +320,273 @@ func (m *Model) SetVarBounds(v Var, lower, upper float64) error {
 	return nil
 }
 
+// SetVarsCost updates objective coefficients for a set of variables in one call.
+func (m *Model) SetVarsCost(vars []Var, costs []float64) error {
+	if len(vars) != len(costs) {
+		return fmt.Errorf("%w: vars length (%d) != costs length (%d)", ErrInvalidInput, len(vars), len(costs))
+	}
+	if len(vars) > math.MaxInt32 {
+		return fmt.Errorf("%w: too many variables (%d)", ErrInvalidInput, len(vars))
+	}
+	for i, c := range costs {
+		if err := validateFinite(c, fmt.Sprintf("costs[%d]", i)); err != nil {
+			return err
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if len(vars) == 0 {
+		return nil
+	}
+
+	set, err := m.validateUniqueVarSetLocked(vars)
+	if err != nil {
+		return err
+	}
+	costBuf := append([]float64(nil), costs...)
+	rc := m.api.ChangeColsCostBySet(m.handle, abi.HighsInt(len(set)), &set[0], &costBuf[0])
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(costBuf)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_changeColsCostBySet failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// SetVarsBounds updates lower and upper bounds for a set of variables in one call.
+func (m *Model) SetVarsBounds(vars []Var, lowers, uppers []float64) error {
+	if len(vars) != len(lowers) || len(vars) != len(uppers) {
+		return fmt.Errorf("%w: vars (%d), lowers (%d), and uppers (%d) must have equal length",
+			ErrInvalidInput, len(vars), len(lowers), len(uppers))
+	}
+	if len(vars) > math.MaxInt32 {
+		return fmt.Errorf("%w: too many variables (%d)", ErrInvalidInput, len(vars))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if len(vars) == 0 {
+		return nil
+	}
+
+	set, err := m.validateUniqueVarSetLocked(vars)
+	if err != nil {
+		return err
+	}
+	loBuf := make([]float64, len(vars))
+	hiBuf := make([]float64, len(vars))
+	for i := range vars {
+		lo, hi, err := normalizeBounds(lowers[i], uppers[i], m.inf)
+		if err != nil {
+			return fmt.Errorf("var[%d]: %w", i, err)
+		}
+		loBuf[i] = lo
+		hiBuf[i] = hi
+	}
+
+	rc := m.api.ChangeColsBoundsBySet(m.handle, abi.HighsInt(len(set)), &set[0], &loBuf[0], &hiBuf[0])
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(loBuf)
+	runtime.KeepAlive(hiBuf)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_changeColsBoundsBySet failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// SetVarsType updates the integrality type for a set of variables in one call.
+func (m *Model) SetVarsType(vars []Var, types []VarType) error {
+	if len(vars) != len(types) {
+		return fmt.Errorf("%w: vars length (%d) != types length (%d)", ErrInvalidInput, len(vars), len(types))
+	}
+	if len(vars) > math.MaxInt32 {
+		return fmt.Errorf("%w: too many variables (%d)", ErrInvalidInput, len(vars))
+	}
+	abiTypes := make([]abi.HighsInt, len(types))
+	for i, vt := range types {
+		at, ok := vt.toABI()
+		if !ok {
+			return fmt.Errorf("%w: types[%d] invalid VarType %v", ErrInvalidInput, i, vt)
+		}
+		abiTypes[i] = at
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if len(vars) == 0 {
+		return nil
+	}
+
+	set, err := m.validateUniqueVarSetLocked(vars)
+	if err != nil {
+		return err
+	}
+	rc := m.api.ChangeColsIntegralityBySet(m.handle, abi.HighsInt(len(set)), &set[0], &abiTypes[0])
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(abiTypes)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_changeColsIntegralityBySet failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// ClearIntegrality relaxes all variables to Continuous (converting a MILP to its LP relaxation).
+func (m *Model) ClearIntegrality() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if rc := m.api.ClearIntegrality(m.handle); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_clearIntegrality failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// DeleteVarsByRange deletes the inclusive range [from, to] of variables.
+// Remaining variables with indices > to are shifted down to remain contiguous.
+func (m *Model) DeleteVarsByRange(from, to Var) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	numCol := m.api.GetNumCol(m.handle)
+	if from < 0 || to < from || abi.HighsInt(to) >= numCol {
+		return fmt.Errorf("%w: variable range [%d, %d] out of bounds [0, %d)", ErrInvalidInput, from, to, numCol)
+	}
+	if rc := m.api.DeleteColsByRange(m.handle, abi.HighsInt(from), abi.HighsInt(to)); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_deleteColsByRange(%d, %d) failed", ErrNativeCall, from, to)
+	}
+	return nil
+}
+
+// DeleteVars deletes the specified variables. Duplicate entries are deduplicated.
+// Remaining variables after deleted indices are shifted down to remain contiguous.
+func (m *Model) DeleteVars(vars ...Var) error {
+	if len(vars) > math.MaxInt32 {
+		return fmt.Errorf("%w: too many variables (%d)", ErrInvalidInput, len(vars))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if len(vars) == 0 {
+		return nil
+	}
+
+	numCol := m.api.GetNumCol(m.handle)
+	set := make([]abi.HighsInt, len(vars))
+	for i, v := range vars {
+		if v < 0 || abi.HighsInt(v) >= numCol {
+			return fmt.Errorf("%w: variable index %d out of range [0, %d)", ErrInvalidInput, v, numCol)
+		}
+		set[i] = abi.HighsInt(v)
+	}
+	slices.Sort(set)
+	set = slices.Compact(set)
+
+	rc := m.api.DeleteColsBySet(m.handle, abi.HighsInt(len(set)), &set[0])
+	runtime.KeepAlive(set)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_deleteColsBySet failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// AddConstraints adds multiple linear constraints in a single native Highs_addRows call.
+// Duplicate variables within any constraint's Terms are merged deterministically.
+func (m *Model) AddConstraints(specs ...ConstraintSpec) ([]Constraint, error) {
+	if len(specs) > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: too many constraints (%d)", ErrInvalidInput, len(specs))
+	}
+	for i, s := range specs {
+		for j, t := range s.Terms {
+			if err := validateFinite(t.Coeff, fmt.Sprintf("specs[%d].Terms[%d].Coeff", i, j)); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if len(specs) == 0 {
+		return nil, nil
+	}
+
+	numCol := m.api.GetNumCol(m.handle)
+	n := len(specs)
+	lowers := make([]float64, n)
+	uppers := make([]float64, n)
+	starts := make([]abi.HighsInt, n)
+	var indices []abi.HighsInt
+	var values []float64
+
+	for i, s := range specs {
+		lo, hi, err := normalizeBounds(s.Lower, s.Upper, m.inf)
+		if err != nil {
+			return nil, fmt.Errorf("constraint %d: %w", i, err)
+		}
+		lowers[i] = lo
+		uppers[i] = hi
+		if len(indices) > math.MaxInt32 {
+			return nil, fmt.Errorf("%w: total nonzeros exceed int32 limit", ErrInvalidInput)
+		}
+		starts[i] = abi.HighsInt(len(indices))
+
+		rowIdx, rowVal, err := mergeTerms(s.Terms, numCol)
+		if err != nil {
+			return nil, fmt.Errorf("constraint %d: %w", i, err)
+		}
+		indices = append(indices, rowIdx...)
+		values = append(values, rowVal...)
+	}
+	if len(indices) > math.MaxInt32 {
+		return nil, fmt.Errorf("%w: total nonzeros (%d) exceed int32 limit", ErrInvalidInput, len(indices))
+	}
+
+	baseRow := m.api.GetNumRow(m.handle)
+	rc := m.api.AddRows(
+		m.handle,
+		abi.HighsInt(n),
+		&lowers[0],
+		&uppers[0],
+		abi.HighsInt(len(indices)),
+		&starts[0],
+		int32SlicePtr(indices),
+		float64SlicePtr(values),
+	)
+	runtime.KeepAlive(lowers)
+	runtime.KeepAlive(uppers)
+	runtime.KeepAlive(starts)
+	runtime.KeepAlive(indices)
+	runtime.KeepAlive(values)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_addRows failed", ErrNativeCall)
+	}
+
+	out := make([]Constraint, n)
+	for i := 0; i < n; i++ {
+		out[i] = Constraint(baseRow + abi.HighsInt(i))
+	}
+	return out, nil
+}
+
 // AddConstraint adds a linear constraint: lower <= sum(term.Coeff * term.Var) <= upper.
 //
 // Duplicate variables within terms are merged deterministically by summing their
@@ -389,6 +672,110 @@ func (m *Model) SetConstraintBounds(c Constraint, lower, upper float64) error {
 	}
 	if rc := m.api.ChangeRowBounds(m.handle, abi.HighsInt(c), lo, hi); rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_changeRowBounds(%d) failed", ErrNativeCall, c)
+	}
+	return nil
+}
+
+// SetConstraintsBounds updates lower and upper bounds for a set of constraints in one call.
+func (m *Model) SetConstraintsBounds(cs []Constraint, lowers, uppers []float64) error {
+	if len(cs) != len(lowers) || len(cs) != len(uppers) {
+		return fmt.Errorf("%w: constraints (%d), lowers (%d), and uppers (%d) must have equal length",
+			ErrInvalidInput, len(cs), len(lowers), len(uppers))
+	}
+	if len(cs) > math.MaxInt32 {
+		return fmt.Errorf("%w: too many constraints (%d)", ErrInvalidInput, len(cs))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+
+	numRow := m.api.GetNumRow(m.handle)
+	seen := make(map[Constraint]struct{}, len(cs))
+	set := make([]abi.HighsInt, len(cs))
+	loBuf := make([]float64, len(cs))
+	hiBuf := make([]float64, len(cs))
+	for i, c := range cs {
+		if c < 0 || abi.HighsInt(c) >= numRow {
+			return fmt.Errorf("%w: constraint index %d out of range [0, %d)", ErrInvalidInput, c, numRow)
+		}
+		if _, dup := seen[c]; dup {
+			return fmt.Errorf("%w: duplicate constraint %d in SetConstraintsBounds", ErrInvalidInput, c)
+		}
+		seen[c] = struct{}{}
+		lo, hi, err := normalizeBounds(lowers[i], uppers[i], m.inf)
+		if err != nil {
+			return fmt.Errorf("constraint[%d]: %w", i, err)
+		}
+		set[i] = abi.HighsInt(c)
+		loBuf[i] = lo
+		hiBuf[i] = hi
+	}
+
+	rc := m.api.ChangeRowsBoundsBySet(m.handle, abi.HighsInt(len(set)), &set[0], &loBuf[0], &hiBuf[0])
+	runtime.KeepAlive(set)
+	runtime.KeepAlive(loBuf)
+	runtime.KeepAlive(hiBuf)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_changeRowsBoundsBySet failed", ErrNativeCall)
+	}
+	return nil
+}
+
+// DeleteConstraintsByRange deletes the inclusive range [from, to] of constraints.
+// Remaining constraints with indices > to are shifted down to remain contiguous.
+func (m *Model) DeleteConstraintsByRange(from, to Constraint) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	numRow := m.api.GetNumRow(m.handle)
+	if from < 0 || to < from || abi.HighsInt(to) >= numRow {
+		return fmt.Errorf("%w: constraint range [%d, %d] out of bounds [0, %d)", ErrInvalidInput, from, to, numRow)
+	}
+	if rc := m.api.DeleteRowsByRange(m.handle, abi.HighsInt(from), abi.HighsInt(to)); rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_deleteRowsByRange(%d, %d) failed", ErrNativeCall, from, to)
+	}
+	return nil
+}
+
+// DeleteConstraints deletes the specified constraints. Duplicate entries are deduplicated.
+// Remaining constraints after deleted indices are shifted down to remain contiguous.
+func (m *Model) DeleteConstraints(cs ...Constraint) error {
+	if len(cs) > math.MaxInt32 {
+		return fmt.Errorf("%w: too many constraints (%d)", ErrInvalidInput, len(cs))
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if len(cs) == 0 {
+		return nil
+	}
+
+	numRow := m.api.GetNumRow(m.handle)
+	set := make([]abi.HighsInt, len(cs))
+	for i, c := range cs {
+		if c < 0 || abi.HighsInt(c) >= numRow {
+			return fmt.Errorf("%w: constraint index %d out of range [0, %d)", ErrInvalidInput, c, numRow)
+		}
+		set[i] = abi.HighsInt(c)
+	}
+	slices.Sort(set)
+	set = slices.Compact(set)
+
+	rc := m.api.DeleteRowsBySet(m.handle, abi.HighsInt(len(set)), &set[0])
+	runtime.KeepAlive(set)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_deleteRowsBySet failed", ErrNativeCall)
 	}
 	return nil
 }
@@ -695,6 +1082,23 @@ func (m *Model) validateVarLocked(v Var) error {
 		return fmt.Errorf("%w: variable index %d out of range [0, %d)", ErrInvalidInput, v, numCol)
 	}
 	return nil
+}
+
+func (m *Model) validateUniqueVarSetLocked(vars []Var) ([]abi.HighsInt, error) {
+	numCol := m.api.GetNumCol(m.handle)
+	seen := make(map[Var]struct{}, len(vars))
+	set := make([]abi.HighsInt, len(vars))
+	for i, v := range vars {
+		if v < 0 || abi.HighsInt(v) >= numCol {
+			return nil, fmt.Errorf("%w: variable index %d out of range [0, %d)", ErrInvalidInput, v, numCol)
+		}
+		if _, dup := seen[v]; dup {
+			return nil, fmt.Errorf("%w: duplicate variable %d", ErrInvalidInput, v)
+		}
+		seen[v] = struct{}{}
+		set[i] = abi.HighsInt(v)
+	}
+	return set, nil
 }
 
 func (m *Model) validateConstraintLocked(c Constraint) error {

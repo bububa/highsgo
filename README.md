@@ -79,7 +79,10 @@ func main() {
 | Binary IP & MILP | Supported | `AddBinaryVar`, `AddIntVar`, `AddVarSpec`, `SetVarType` |
 | Convex QP | Supported | `PassHessian`, `PassModel` |
 | Batch sparse model loading (CSC/CSR) | Supported | `PassModel` |
-| Incremental model updates | Supported | `SetVarCost`, `SetVarBounds`, `SetConstraintBounds`, `SetCoeff`, `ClearModel` |
+| Incremental & bulk model edits | Supported | `AddVars`, `AddConstraints`, `SetVarsCost/Bounds/Type`, `ClearIntegrality`, `DeleteVars/Constraints*` |
+| Warm start & LP basis | Supported | `SetSolution`, `SetSparseSolution`, `Basis`, `SetBasis`, `SetLogicalBasis` |
+| Model / solution / options file I/O & naming | Supported | `ReadModel`, `WriteModel`, `WritePresolvedModel`, `WriteSolution*`, `Read/WriteOptions*`, `Set*Name` / `*ByName` |
+| Long-running memory reclamation | Supported | `Model.ReleaseMemory`, `Library.ResetThreadScheduler` (requires `runtime.LockOSThread`) |
 | Solver options (typed + generic) | Supported | `WithTimeLimit`, `WithThreads`, `WithOutputFlag`, `WithMIPRelGap`, `SetOption*` / `GetOption*` |
 | Context deadlines & cooperative cancel | Supported | `Solve(ctx)` (`time_limit` + `Highs_setCallback` interrupt) |
 | Verified local discovery & auto-download | Supported | `AutoLoad(ctx, dir, opts...)`, `Load(path, sha256)` |

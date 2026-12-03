@@ -5,7 +5,9 @@ import (
 	"errors"
 	"math"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -672,4 +674,340 @@ func TestNativeAutoLoadEndToEndDownload(t *testing.T) {
 		t.Fatalf("status = %v, want Optimal", sol.Status)
 	}
 	assertNear(t, "x", sol.Value(x), 3.0, 1e-6)
+}
+
+func TestNativeWarmStartAndBasis(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	// 1. LP Basis extract -> modify RHS -> restore basis -> re-solve.
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel LP: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, math.Inf(1), 2)
+	y, _ := m.AddContinuousVar(0, math.Inf(1), 3)
+	c1, _ := m.AddGE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+	_, _ = m.AddGE(6, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 2})
+
+	sol1, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve 1: %v", err)
+	}
+	if !sol1.IsOptimal() || !sol1.Info.BasisValid {
+		t.Fatalf("expected optimal LP with valid basis, got status=%v basisValid=%v", sol1.Status, sol1.Info.BasisValid)
+	}
+
+	basis, err := m.Basis()
+	if err != nil {
+		t.Fatalf("Basis: %v", err)
+	}
+	if len(basis.ColStatus) != 2 || len(basis.RowStatus) != 2 {
+		t.Fatalf("unexpected basis dims: cols=%d rows=%d", len(basis.ColStatus), len(basis.RowStatus))
+	}
+
+	// Slightly tighten constraint c1: x + y >= 5 -> new optimum x=4, y=1, obj=11.
+	if err := m.SetConstraintBounds(c1, 5, math.Inf(1)); err != nil {
+		t.Fatalf("SetConstraintBounds: %v", err)
+	}
+	if err := m.SetBasis(basis); err != nil {
+		t.Fatalf("SetBasis: %v", err)
+	}
+	sol2, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve 2 with basis warm start: %v", err)
+	}
+	if !sol2.IsOptimal() {
+		t.Fatalf("Solve 2 status = %v, want Optimal", sol2.Status)
+	}
+	assertNear(t, "warm-started LP obj", sol2.Objective, 11.0, 1e-6)
+	assertNear(t, "x", sol2.Value(x), 4.0, 1e-6)
+	assertNear(t, "y", sol2.Value(y), 1.0, 1e-6)
+
+	if err := m.SetLogicalBasis(); err != nil {
+		t.Fatalf("SetLogicalBasis: %v", err)
+	}
+	sol3, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve 3 after SetLogicalBasis: %v", err)
+	}
+	assertNear(t, "logical basis LP obj", sol3.Objective, 11.0, 1e-6)
+
+	// 2. MILP warm start via SetSparseSolution and SetSolution.
+	mip, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel MILP: %v", err)
+	}
+	defer mip.Close()
+	_ = mip.SetObjectiveSense(highs.Maximize)
+
+	a, _ := mip.AddBinaryVar(5)
+	b, _ := mip.AddBinaryVar(8)
+	c, _ := mip.AddBinaryVar(4)
+	_, _ = mip.AddLE(2, highs.Term{Var: a, Coeff: 1}, highs.Term{Var: b, Coeff: 1}, highs.Term{Var: c, Coeff: 1})
+
+	// Partial primal warm start (a=1, b=1) -> optimum is 13.
+	if err := mip.SetSparseSolution(
+		highs.VarValue{Var: a, Value: 1},
+		highs.VarValue{Var: b, Value: 1},
+	); err != nil {
+		t.Fatalf("SetSparseSolution: %v", err)
+	}
+	solMip, err := mip.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve MILP sparse warm start: %v", err)
+	}
+	if !solMip.IsOptimal() {
+		t.Fatalf("MILP status = %v, want Optimal", solMip.Status)
+	}
+	assertNear(t, "MILP obj", solMip.Objective, 13.0, 1e-6)
+
+	// Full primal warm start via SetSolution.
+	if err := mip.SetSolution(highs.SolutionInput{
+		ColValues: solMip.ColValues,
+	}); err != nil {
+		t.Fatalf("SetSolution: %v", err)
+	}
+	solMip2, err := mip.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve MILP SetSolution: %v", err)
+	}
+	assertNear(t, "MILP SetSolution obj", solMip2.Objective, 13.0, 1e-6)
+}
+
+func TestNativeFileIOAndNaming(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	dir := t.TempDir()
+
+	m, err := lib.NewModel(highs.WithMIPRelGap(0.01))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	if err := m.SetModelName("diet_demo"); err != nil {
+		t.Fatalf("SetModelName: %v", err)
+	}
+	x, _ := m.AddContinuousVar(0, math.Inf(1), 2)
+	y, _ := m.AddContinuousVar(0, math.Inf(1), 3)
+	c1, _ := m.AddGE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+	c2, _ := m.AddGE(6, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 2})
+
+	if err := m.SetVarName(x, "oats"); err != nil {
+		t.Fatalf("SetVarName x: %v", err)
+	}
+	if err := m.SetVarName(y, "milk"); err != nil {
+		t.Fatalf("SetVarName y: %v", err)
+	}
+	if err := m.SetConstraintName(c1, "protein"); err != nil {
+		t.Fatalf("SetConstraintName c1: %v", err)
+	}
+	if err := m.SetConstraintName(c2, "calcium"); err != nil {
+		t.Fatalf("SetConstraintName c2: %v", err)
+	}
+
+	if got, err := m.VarName(x); err != nil || got != "oats" {
+		t.Fatalf("VarName(x) = (%q, %v), want (oats, nil)", got, err)
+	}
+	if got, err := m.ConstraintName(c2); err != nil || got != "calcium" {
+		t.Fatalf("ConstraintName(c2) = (%q, %v), want (calcium, nil)", got, err)
+	}
+	if gotV, err := m.VarByName("milk"); err != nil || gotV != y {
+		t.Fatalf("VarByName(milk) = (%d, %v), want (%d, nil)", gotV, err, y)
+	}
+	if gotC, err := m.ConstraintByName("protein"); err != nil || gotC != c1 {
+		t.Fatalf("ConstraintByName(protein) = (%d, %v), want (%d, nil)", gotC, err, c1)
+	}
+
+	lpPath := filepath.Join(dir, "diet.lp")
+	if err := m.WriteModel(lpPath); err != nil {
+		t.Fatalf("WriteModel: %v", err)
+	}
+	lpBytes, err := os.ReadFile(lpPath)
+	if err != nil {
+		t.Fatalf("ReadFile lp: %v", err)
+	}
+	lpText := string(lpBytes)
+	if !strings.Contains(lpText, "oats") || !strings.Contains(lpText, "milk") || !strings.Contains(lpText, "protein") {
+		t.Fatalf("expected named vars/constraints in LP file:\n%s", lpText)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve: %v", err)
+	}
+	assertNear(t, "orig obj", sol.Objective, 10.0, 1e-6)
+
+	solPath := filepath.Join(dir, "diet.sol")
+	prettyPath := filepath.Join(dir, "diet_pretty.sol")
+	optPath := filepath.Join(dir, "options.txt")
+	devPath := filepath.Join(dir, "options_dev.txt")
+	if err := m.WriteSolution(solPath); err != nil {
+		t.Fatalf("WriteSolution: %v", err)
+	}
+	if err := m.WriteSolutionPretty(prettyPath); err != nil {
+		t.Fatalf("WriteSolutionPretty: %v", err)
+	}
+	if err := m.WriteOptions(optPath); err != nil {
+		t.Fatalf("WriteOptions: %v", err)
+	}
+	if err := m.WriteOptionsDeviations(devPath); err != nil {
+		t.Fatalf("WriteOptionsDeviations: %v", err)
+	}
+
+	// Read model and option deviations into a fresh Model and verify identical result.
+	m2, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel 2: %v", err)
+	}
+	defer m2.Close()
+
+	if err := m2.ReadOptions(devPath); err != nil {
+		t.Fatalf("ReadOptions: %v", err)
+	}
+	if err := m2.ReadModel(lpPath); err != nil {
+		t.Fatalf("ReadModel: %v", err)
+	}
+	sol2, err := m2.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve reloaded model: %v", err)
+	}
+	if !sol2.IsOptimal() {
+		t.Fatalf("reloaded status = %v, want Optimal", sol2.Status)
+	}
+	assertNear(t, "reloaded obj", sol2.Objective, 10.0, 1e-6)
+}
+
+func TestNativeBatchModifyDeleteAndMemory(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	_ = m.SetObjectiveSense(highs.Maximize)
+
+	// Build via batch AddVars + AddConstraints:
+	// Maximize x + y subject to 2x + 2y <= 3, x, y in [0, 5] integer.
+	// Integer optimum: x + y = 1 (obj = 1). LP relaxation: x + y = 1.5 (obj = 1.5).
+	vars, err := m.AddVars(
+		highs.VarSpec{Lower: 0, Upper: 5, Cost: 1, Type: highs.Integer},
+		highs.VarSpec{Lower: 0, Upper: 5, Cost: 1, Type: highs.Integer},
+		highs.VarSpec{Lower: 0, Upper: 5, Cost: 0, Type: highs.Continuous}, // extra var to delete later
+	)
+	if err != nil {
+		t.Fatalf("AddVars: %v", err)
+	}
+
+	cs, err := m.AddConstraints(
+		highs.ConstraintSpec{
+			Lower: math.Inf(-1),
+			Upper: 3,
+			Terms: []highs.Term{
+				{Var: vars[0], Coeff: 1},
+				{Var: vars[0], Coeff: 1}, // duplicate merged to 2
+				{Var: vars[1], Coeff: 2},
+			},
+		},
+		highs.ConstraintSpec{
+			Lower: math.Inf(-1),
+			Upper: 100,
+			Terms: []highs.Term{{Var: vars[2], Coeff: 1}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("AddConstraints: %v", err)
+	}
+
+	solInt, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve integer: %v", err)
+	}
+	assertNear(t, "integer obj", solInt.Objective, 1.0, 1e-6)
+
+	// ClearIntegrality relaxes MILP -> LP relaxation (obj = 1.5).
+	if err := m.ClearIntegrality(); err != nil {
+		t.Fatalf("ClearIntegrality: %v", err)
+	}
+	solLP, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve LP relaxation: %v", err)
+	}
+	assertNear(t, "LP relaxation obj", solLP.Objective, 1.5, 1e-6)
+
+	// Bulk modify costs, bounds, and constraint bounds, then delete unused var & constraint.
+	if err := m.SetVarsCost([]highs.Var{vars[0], vars[1]}, []float64{2, 1}); err != nil {
+		t.Fatalf("SetVarsCost: %v", err)
+	}
+	if err := m.SetVarsBounds([]highs.Var{vars[0]}, []float64{0}, []float64{1}); err != nil {
+		t.Fatalf("SetVarsBounds: %v", err)
+	}
+	if err := m.SetConstraintsBounds([]highs.Constraint{cs[0]}, []float64{math.Inf(-1)}, []float64{4}); err != nil {
+		t.Fatalf("SetConstraintsBounds: %v", err)
+	}
+	if err := m.DeleteConstraints(cs[1]); err != nil {
+		t.Fatalf("DeleteConstraints: %v", err)
+	}
+	if err := m.DeleteVars(vars[2]); err != nil {
+		t.Fatalf("DeleteVars: %v", err)
+	}
+	if nv, _ := m.NumVars(); nv != 2 {
+		t.Fatalf("NumVars = %d, want 2", nv)
+	}
+	if nc, _ := m.NumConstraints(); nc != 1 {
+		t.Fatalf("NumConstraints = %d, want 1", nc)
+	}
+	// Max 2x + y s.t. 2x + 2y <= 4, x <= 1 -> x=1, y=1, obj=3.
+	solMod, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve modified: %v", err)
+	}
+	assertNear(t, "modified obj", solMod.Objective, 3.0, 1e-6)
+
+	// ReleaseMemory clears the model/solver state & shrinks buffers; rebuild and solve cleanly.
+	if err := m.ReleaseMemory(); err != nil {
+		t.Fatalf("ReleaseMemory: %v", err)
+	}
+	if nv, _ := m.NumVars(); nv != 0 {
+		t.Fatalf("NumVars after ReleaseMemory = %d, want 0", nv)
+	}
+	if err := m.SetObjectiveSense(highs.Maximize); err != nil {
+		t.Fatalf("SetObjectiveSense after ReleaseMemory: %v", err)
+	}
+	z, err := m.AddContinuousVar(0, 10, 1)
+	if err != nil {
+		t.Fatalf("AddContinuousVar after ReleaseMemory: %v", err)
+	}
+	_, _ = m.AddLE(7, highs.Term{Var: z, Coeff: 1})
+	solAfterRel, err := m.Solve(context.Background())
+	if err != nil {
+		t.Fatalf("Solve after ReleaseMemory: %v", err)
+	}
+	assertNear(t, "after ReleaseMemory obj", solAfterRel.Objective, 7.0, 1e-6)
+
+	// Test ResetThreadScheduler safely on a pinned OS thread with no active solve.
+	done := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		mThread, err := lib.NewModel()
+		if err != nil {
+			done <- err
+			return
+		}
+		v, _ := mThread.AddContinuousVar(0, 5, 1)
+		_, _ = mThread.AddGE(2, highs.Term{Var: v, Coeff: 1})
+		_, err = mThread.Solve(context.Background())
+		_ = mThread.Close()
+		if err != nil {
+			done <- err
+			return
+		}
+		done <- lib.ResetThreadScheduler(false)
+	}()
+	if err := <-done; err != nil {
+		t.Fatalf("ResetThreadScheduler on pinned OS thread failed: %v", err)
+	}
 }

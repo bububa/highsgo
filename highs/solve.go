@@ -179,6 +179,9 @@ func (m *Model) extractInfoLocked() SolveInfo {
 	if v, ok := m.getIntInfoLocked("dual_solution_status"); ok {
 		info.DualSolutionStatus = solutionStatusFromABI(v)
 	}
+	if v, ok := m.getIntInfoLocked("basis_validity"); ok {
+		info.BasisValid = v == abi.BasisValidityValid
+	}
 	if v, ok := m.getIntInfoLocked("simplex_iteration_count"); ok && v >= 0 {
 		info.SimplexIterations = int(v)
 	}

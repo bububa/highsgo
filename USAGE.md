@@ -214,7 +214,90 @@ wg.Wait()
 
 ---
 
-## 6. Inspecting Sentinel Errors
+## 6. Warm Start & LP Basis Reuse
+
+### LP basis warm start (rolling re-optimization)
+
+```go
+sol, err := m.Solve(ctx)
+if err != nil {
+	return err
+}
+if sol.Info.BasisValid {
+	basis, err := m.Basis()
+	if err != nil {
+		return err
+	}
+	// Adjust bounds/RHS and re-solve starting from the previous simplex basis.
+	_ = m.SetConstraintBounds(c1, 5, math.Inf(1))
+	_ = m.SetBasis(basis)
+	sol2, err := m.Solve(ctx)
+	_ = sol2
+}
+```
+
+### MILP warm start (partial or full primal solution)
+
+```go
+// Partial warm start (HiGHS completes unspecified variables).
+err := m.SetSparseSolution(
+	highs.VarValue{Var: x, Value: 1},
+	highs.VarValue{Var: y, Value: 1},
+)
+
+// Or full warm start using a previous solution.
+err = m.SetSolution(highs.SolutionInput{
+	ColValues: prevSol.ColValues,
+})
+```
+
+---
+
+## 7. Model / Solution File I/O & Naming
+
+```go
+_ = m.SetModelName("diet")
+_ = m.SetVarName(x, "oats")
+_ = m.SetConstraintName(c1, "protein")
+
+// Export human-readable LP file for debugging or reload later.
+_ = m.WriteModel("diet.lp")
+_ = m.WriteSolutionPretty("diet.sol")
+_ = m.WriteOptionsDeviations("opts.txt")
+
+// Load into another Model and look up variables by name.
+m2, _ := lib.NewModel()
+defer m2.Close()
+_ = m2.ReadModel("diet.lp")
+oats, _ := m2.VarByName("oats")
+```
+
+---
+
+## 8. Batch Operations & Memory Reclamation
+
+```go
+// Add constraints in a single native call (duplicate terms per row are merged).
+cs, err := m.AddConstraints(
+	highs.ConstraintSpec{
+		Lower: math.Inf(-1),
+		Upper: 10,
+		Terms: []highs.Term{{Var: x, Coeff: 1}, {Var: y, Coeff: 2}},
+	},
+)
+
+// Bulk modify or convert MILP -> LP relaxation.
+_ = m.SetVarsCost([]highs.Var{x, y}, []float64{3, 5})
+_ = m.ClearIntegrality()
+_ = m.DeleteConstraints(cs[0])
+
+// Long-running services reusing a Model can shrink retained C++ heap buffers:
+_ = m.ReleaseMemory()
+```
+
+---
+
+## 9. Inspecting Sentinel Errors
 
 All errors wrap exported sentinels with `%w`:
 
