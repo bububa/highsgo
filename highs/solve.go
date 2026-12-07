@@ -51,6 +51,7 @@ func (m *Model) Solve(ctx context.Context) (*Solution, error) {
 	if m.api.ZeroAllClocks != nil {
 		_ = m.api.ZeroAllClocks(m.handle)
 	}
+	m.savedMIPSolutions = nil
 
 	cleanupCallbacks := m.attachCallbacksLocked(ctx)
 	runRC := m.api.Run(m.handle)

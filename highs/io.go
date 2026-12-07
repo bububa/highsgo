@@ -36,6 +36,8 @@ func (m *Model) ReadModel(path string) error {
 	if rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_readModel(%q) failed", ErrNativeCall, path)
 	}
+	m.clearHessianOracleLocked()
+	m.savedMIPSolutions = nil
 	return nil
 }
 

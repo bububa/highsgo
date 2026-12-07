@@ -29,6 +29,9 @@ type Model struct {
 	userCallback            CallbackFunc
 	userCallbackTypes       []CallbackType
 	hessianOracleUnregister func()
+	mipPoolMode             MIPSolutionPoolMode
+	mipPoolMax              int
+	savedMIPSolutions       []SavedMIPSolution
 }
 
 func (m *Model) clearHessianOracleLocked() {
@@ -55,6 +58,7 @@ func (m *Model) Close() error {
 	}
 	m.handle = 0
 	m.clearHessianOracleLocked()
+	m.savedMIPSolutions = nil
 	return nil
 }
 
@@ -79,6 +83,7 @@ func (m *Model) ClearModel() error {
 		return fmt.Errorf("%w: Highs_clearModel failed", ErrNativeCall)
 	}
 	m.clearHessianOracleLocked()
+	m.savedMIPSolutions = nil
 	return nil
 }
 
@@ -92,6 +97,7 @@ func (m *Model) ClearSolver() error {
 	if rc := m.api.ClearSolver(m.handle); rc == abi.StatusError {
 		return fmt.Errorf("%w: Highs_clearSolver failed", ErrNativeCall)
 	}
+	m.savedMIPSolutions = nil
 	return nil
 }
 
@@ -109,7 +115,51 @@ func (m *Model) ReleaseMemory() error {
 		return fmt.Errorf("%w: Highs_releaseMemory failed", ErrNativeCall)
 	}
 	m.clearHessianOracleLocked()
+	m.savedMIPSolutions = nil
 	return nil
+}
+
+// SetMIPSolutionPool configures MIP primal solution history collection during
+// subsequent Model.Solve calls.
+//
+// When maxSolutions == 0, all recorded solutions are kept (matching HiGHS C++).
+// When maxSolutions > 0, at most the latest maxSolutions entries are retained
+// (in MIPSolutionPoolImproving mode, the latest entries are also the best).
+func (m *Model) SetMIPSolutionPool(mode MIPSolutionPoolMode, maxSolutions int) error {
+	if !mode.valid() {
+		return fmt.Errorf("%w: invalid MIPSolutionPoolMode %v", ErrInvalidInput, mode)
+	}
+	if maxSolutions < 0 {
+		return fmt.Errorf("%w: maxSolutions must be >= 0, got %d", ErrInvalidInput, maxSolutions)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	m.mipPoolMode = mode
+	m.mipPoolMax = maxSolutions
+	return nil
+}
+
+// SavedMIPSolutions returns a Go-owned deep copy of MIP primal solutions
+// recorded during the most recent Model.Solve call (when enabled via
+// WithSaveMIPSolutions, WithMIPSolutionPool, or SetMIPSolutionPool).
+func (m *Model) SavedMIPSolutions() ([]SavedMIPSolution, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if len(m.savedMIPSolutions) == 0 {
+		return nil, nil
+	}
+	out := make([]SavedMIPSolution, len(m.savedMIPSolutions))
+	for i, s := range m.savedMIPSolutions {
+		s.ColValues = append([]float64(nil), s.ColValues...)
+		out[i] = s
+	}
+	return out, nil
 }
 
 // NumVars returns the number of columns (variables) currently in the model.
@@ -1088,6 +1138,7 @@ func (m *Model) PassModel(spec ModelSpec) error {
 		return fmt.Errorf("%w: Highs_passModel failed", ErrNativeCall)
 	}
 	m.clearHessianOracleLocked()
+	m.savedMIPSolutions = nil
 	return nil
 }
 

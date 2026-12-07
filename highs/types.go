@@ -1085,3 +1085,56 @@ type ConstraintsData struct {
 	Uppers      []float64
 	A           SparseMatrix // MatrixFormatRowwise; column indices in A.Indices
 }
+
+// MIPSolutionPoolMode controls which MIP primal solutions are recorded during
+// Model.Solve for retrieval via Model.SavedMIPSolutions.
+type MIPSolutionPoolMode int
+
+const (
+	// MIPSolutionPoolOff disables MIP solution history collection (default).
+	MIPSolutionPoolOff MIPSolutionPoolMode = iota
+	// MIPSolutionPoolImproving records every strictly improving MIP incumbent
+	// (matching HiGHS C++ mip_improving_solution_save / getSavedMipSolutions).
+	MIPSolutionPoolImproving
+	// MIPSolutionPoolAllFeasible records every feasible MIP primal solution
+	// reported via CallbackMipSolution.
+	MIPSolutionPoolAllFeasible
+)
+
+func (m MIPSolutionPoolMode) String() string {
+	switch m {
+	case MIPSolutionPoolOff:
+		return "Off"
+	case MIPSolutionPoolImproving:
+		return "Improving"
+	case MIPSolutionPoolAllFeasible:
+		return "AllFeasible"
+	default:
+		return fmt.Sprintf("MIPSolutionPoolMode(%d)", int(m))
+	}
+}
+
+func (m MIPSolutionPoolMode) valid() bool {
+	return m == MIPSolutionPoolOff || m == MIPSolutionPoolImproving || m == MIPSolutionPoolAllFeasible
+}
+
+// SavedMIPSolution holds one Go-owned MIP primal solution snapshot recorded
+// during Model.Solve. It remains safe to inspect after Model.Close.
+type SavedMIPSolution struct {
+	Objective      float64
+	ColValues      []float64
+	RunningTime    float64
+	MIPNodeCount   int64
+	MIPPrimalBound float64
+	MIPDualBound   float64
+	MIPGap         float64
+}
+
+// Value returns the primal solution value for variable v, or 0 if unavailable
+// or out of bounds.
+func (s SavedMIPSolution) Value(v Var) float64 {
+	if v < 0 || int(v) >= len(s.ColValues) {
+		return 0
+	}
+	return s.ColValues[v]
+}

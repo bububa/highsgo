@@ -76,7 +76,7 @@ func main() {
 | Capability | Status | API |
 | :--- | :---: | :--- |
 | Continuous LP (min/max, primal & dual) | Supported | `AddContinuousVar`, `AddConstraint` / `AddEQ` / `AddLE` / `AddGE`, `Solve` |
-| Binary IP & MILP | Supported | `AddBinaryVar`, `AddIntVar`, `AddVarSpec`, `SetVarType` |
+| Binary IP & MILP (with solution history pool) | Supported | `AddBinaryVar`, `AddIntVar`, `AddVarSpec`, `SetVarType`, `WithSaveMIPSolutions`, `WithMIPSolutionPool`, `SavedMIPSolutions` |
 | Convex QP | Supported | `PassHessian`, `PassModel` |
 | Batch sparse model loading (CSC/CSR) | Supported | `PassModel` |
 | Incremental & bulk model edits | Supported | `AddVars`, `AddConstraints`, `SetVarsCost/Bounds/Type`, `ClearIntegrality`, `DeleteVars/Constraints*` |

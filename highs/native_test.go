@@ -2130,3 +2130,95 @@ func TestNativeBasisFileIOInteroperability(t *testing.T) {
 		t.Fatalf("expected 0 simplex iterations warm-starting via Go ReadBasis, got %d", sol4.Info.SimplexIterations)
 	}
 }
+
+func TestNativeMIPSolutionPool(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	ctx := context.Background()
+
+	buildKnapsack := func(opts ...highs.ModelOption) (*highs.Model, []highs.Var) {
+		baseOpts := append([]highs.ModelOption{highs.WithRandomSeed(7)}, opts...)
+		m, err := lib.NewModel(baseOpts...)
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		const n = 20
+		vars := make([]highs.Var, n)
+		for i := 0; i < n; i++ {
+			v, err := m.AddBinaryVar(float64(13 + (i*11)%23))
+			if err != nil {
+				t.Fatalf("AddBinaryVar(%d): %v", i, err)
+			}
+			vars[i] = v
+		}
+		_ = m.SetObjectiveSense(highs.Maximize)
+		for k := 0; k < 4; k++ {
+			e := highs.NewExpr()
+			total := 0.0
+			for i, v := range vars {
+				w := float64(5 + ((i+2)*(k+3)*7)%29)
+				e.Add(w, v)
+				total += w
+			}
+			_, _ = m.AddExprLE(e, math.Floor(total*0.45))
+		}
+		return m, vars
+	}
+
+	// 1. Default improving-incumbent history (matches C++ getSavedMipSolutions).
+	m1, vars1 := buildKnapsack(highs.WithSaveMIPSolutions(true))
+	var userLogCount int
+	_ = m1.SetOutputFlag(true)
+	_ = m1.SetOptionBool("log_to_console", false)
+	_ = m1.SetCallback(func(ev highs.CallbackEvent, _ *highs.CallbackAction) {
+		if ev.Type != highs.CallbackLogging {
+			t.Errorf("unexpected user callback type %v (only subscribed to CallbackLogging)", ev.Type)
+		}
+		userLogCount++
+	}, highs.CallbackLogging)
+
+	sol1, err := m1.Solve(ctx)
+	if err != nil || !sol1.IsOptimal() {
+		t.Fatalf("m1 Solve = (%+v, %v)", sol1, err)
+	}
+	saved1, err := m1.SavedMIPSolutions()
+	if err != nil {
+		t.Fatalf("SavedMIPSolutions: %v", err)
+	}
+	// Close model before reading snapshots to verify Go-owned lifetime.
+	_ = m1.Close()
+
+	if len(saved1) == 0 {
+		t.Fatal("expected at least 1 saved improving MIP solution")
+	}
+	if userLogCount == 0 {
+		t.Fatal("expected coexisting CallbackLogging user callback to fire")
+	}
+	t.Logf("MIPSolutionPoolImproving recorded %d incumbents (final obj=%.4f)", len(saved1), sol1.Objective)
+	for i, s := range saved1 {
+		if len(s.ColValues) != len(vars1) {
+			t.Fatalf("saved1[%d].ColValues len = %d, want %d", i, len(s.ColValues), len(vars1))
+		}
+		if i > 0 && s.Objective < saved1[i-1].Objective-1e-6 {
+			t.Fatalf("expected non-decreasing Maximize incumbent objectives: [%d]=%v < [%d]=%v", i, s.Objective, i-1, saved1[i-1].Objective)
+		}
+	}
+	assertNear(t, "last saved incumbent obj", saved1[len(saved1)-1].Objective, sol1.Objective, 1e-5)
+
+	// 2. Capped AllFeasible pool (maxSolutions=2).
+	m2, vars2 := buildKnapsack(highs.WithMIPSolutionPool(highs.MIPSolutionPoolAllFeasible, 2))
+	defer m2.Close()
+	sol2, err := m2.Solve(ctx)
+	if err != nil || !sol2.IsOptimal() {
+		t.Fatalf("m2 Solve = (%+v, %v)", sol2, err)
+	}
+	saved2, err := m2.SavedMIPSolutions()
+	if err != nil {
+		t.Fatalf("m2 SavedMIPSolutions: %v", err)
+	}
+	if len(saved2) == 0 || len(saved2) > 2 {
+		t.Fatalf("capped AllFeasible pool len = %d, want in [1, 2]", len(saved2))
+	}
+	if len(saved2[0].ColValues) != len(vars2) {
+		t.Fatalf("saved2[0].ColValues len = %d, want %d", len(saved2[0].ColValues), len(vars2))
+	}
+}

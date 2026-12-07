@@ -83,6 +83,26 @@ func WithIISStrategy(strategy IISStrategy) ModelOption {
 	}
 }
 
+// WithSaveMIPSolutions enables or disables saving strictly improving MIP
+// incumbents during Model.Solve for retrieval via Model.SavedMIPSolutions
+// (equivalent to WithMIPSolutionPool(MIPSolutionPoolImproving, 0) when true).
+func WithSaveMIPSolutions(enable bool) ModelOption {
+	return func(m *Model) error {
+		if enable {
+			return m.SetMIPSolutionPool(MIPSolutionPoolImproving, 0)
+		}
+		return m.SetMIPSolutionPool(MIPSolutionPoolOff, 0)
+	}
+}
+
+// WithMIPSolutionPool configures MIP solution history collection mode and
+// optional retention limit (0 = unlimited; > 0 retains the latest maxSolutions).
+func WithMIPSolutionPool(mode MIPSolutionPoolMode, maxSolutions int) ModelOption {
+	return func(m *Model) error {
+		return m.SetMIPSolutionPool(mode, maxSolutions)
+	}
+}
+
 // SetTimeLimit sets the solver time limit in seconds. Negative durations return ErrInvalidInput.
 func (m *Model) SetTimeLimit(d time.Duration) error {
 	if d < 0 {

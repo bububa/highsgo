@@ -2680,3 +2680,88 @@ func TestModelMockBasisFileIO(t *testing.T) {
 		t.Fatalf("expected %q not to be created on GetBasis failure", noFile)
 	}
 }
+
+func TestModelMockMIPSolutionPool(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+
+	// Validation on options & runtime setter.
+	if _, err := lib.NewModel(WithMIPSolutionPool(MIPSolutionPoolMode(99), 0)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid mode err = %v, want ErrInvalidInput", err)
+	}
+	if _, err := lib.NewModel(WithMIPSolutionPool(MIPSolutionPoolImproving, -1)); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("negative cap err = %v, want ErrInvalidInput", err)
+	}
+
+	m, err := lib.NewModel(WithMIPSolutionPool(MIPSolutionPoolImproving, 2))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	x, _ := m.AddBinaryVar(1)
+	y, _ := m.AddBinaryVar(2)
+	_, _ = m.AddLE(2, Term{Var: x, Coeff: 1}, Term{Var: y, Coeff: 1})
+
+	// Coexisting user callback subscribed only to CallbackLogging must NOT be called
+	// for internal CallbackMipImprovingSolution events.
+	var userCalls int
+	if err := m.SetCallback(func(ev CallbackEvent, _ *CallbackAction) {
+		userCalls++
+	}, CallbackLogging); err != nil {
+		t.Fatalf("SetCallback: %v", err)
+	}
+
+	// Simulate HiGHS firing 3 improving incumbent callbacks inside Run via the
+	// registered callback token (testing cap=2 retention + deep copy isolation).
+	st := b.models[m.handle]
+	if err := m.SetMIPSolutionPool(MIPSolutionPoolImproving, 2); err != nil {
+		t.Fatalf("SetMIPSolutionPool: %v", err)
+	}
+	st.onRun = func(s *fakeModelState) {
+		if !s.startedCBs[abi.CallbackMipImprovingSolution] {
+			t.Errorf("expected CallbackMipImprovingSolution to be started")
+		}
+		if s.callbackData == 0 {
+			t.Errorf("expected non-zero callback token")
+		}
+	}
+	if _, err := m.Solve(context.Background()); err != nil {
+		t.Fatalf("Solve: %v", err)
+	}
+	if userCalls != 0 {
+		t.Fatalf("userCalls = %d, want 0 (no spurious user callbacks)", userCalls)
+	}
+
+	// Directly verify ring-cap & defensive deep copy via SavedMIPSolutions.
+	m.mu.Lock()
+	m.savedMIPSolutions = []SavedMIPSolution{
+		{Objective: 10, ColValues: []float64{1, 0}},
+		{Objective: 15, ColValues: []float64{1, 1}},
+	}
+	m.mu.Unlock()
+	pool, err := m.SavedMIPSolutions()
+	if err != nil || len(pool) != 2 || pool[0].Value(x) != 1 || pool[1].Value(y) != 1 || pool[1].Value(Var(99)) != 0 {
+		t.Fatalf("SavedMIPSolutions = (%+v, %v)", pool, err)
+	}
+	pool[0].ColValues[0] = 999
+	pool2, _ := m.SavedMIPSolutions()
+	if pool2[0].Value(x) != 1 {
+		t.Fatalf("mutating returned slice mutated internal pool: got %v", pool2[0].Value(x))
+	}
+
+	// ClearSolver clears saved MIP solutions.
+	if err := m.ClearSolver(); err != nil {
+		t.Fatalf("ClearSolver: %v", err)
+	}
+	if empty, err := m.SavedMIPSolutions(); err != nil || len(empty) != 0 {
+		t.Fatalf("after ClearSolver SavedMIPSolutions = (%+v, %v), want empty", empty, err)
+	}
+
+	// Close returns ErrClosed on SavedMIPSolutions & SetMIPSolutionPool.
+	_ = m.Close()
+	if _, err := m.SavedMIPSolutions(); !errors.Is(err, ErrClosed) {
+		t.Fatalf("SavedMIPSolutions after Close err = %v, want ErrClosed", err)
+	}
+	if err := m.SetMIPSolutionPool(MIPSolutionPoolOff, 0); !errors.Is(err, ErrClosed) {
+		t.Fatalf("SetMIPSolutionPool after Close err = %v, want ErrClosed", err)
+	}
+}

@@ -122,6 +122,7 @@ m, err := lib.NewModel(
 	highs.WithTimeLimit(5*time.Second),
 	highs.WithMIPRelGap(1e-4),
 	highs.WithRandomSeed(42),
+	highs.WithSaveMIPSolutions(true), // or highs.WithMIPSolutionPool(highs.MIPSolutionPoolAllFeasible, 10)
 )
 if err != nil {
 	return err
@@ -151,6 +152,12 @@ if err != nil {
 fmt.Printf("status=%s obj=%.2f q0=%.0f q1=%.0f nodes=%d gap=%.4f\n",
 	sol.Status, sol.Objective, sol.Value(q0), sol.Value(q1),
 	sol.Info.MIPNodeCount, sol.Info.MIPGap)
+
+// Retrieve Go-owned MIP incumbent history (parity with HiGHS C++ getSavedMipSolutions):
+saved, _ := m.SavedMIPSolutions()
+for i, s := range saved {
+	fmt.Printf("  incumbent[%d]: obj=%.2f q0=%.0f q1=%.0f\n", i, s.Objective, s.Value(q0), s.Value(q1))
+}
 ```
 
 ---

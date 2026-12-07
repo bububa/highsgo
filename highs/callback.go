@@ -251,8 +251,11 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 	needCancel := ctx.Done() != nil
 	userFn := m.userCallback
 	userTypes := m.userCallbackTypes
+	poolMode := m.mipPoolMode
+	poolMax := m.mipPoolMax
+	needPool := poolMode != MIPSolutionPoolOff
 
-	if (!needCancel && userFn == nil) || m.api == nil || m.api.SetCallback == nil || m.api.StartCallback == nil || m.api.StopCallback == nil {
+	if (!needCancel && userFn == nil && !needPool) || m.api == nil || m.api.SetCallback == nil || m.api.StartCallback == nil || m.api.StopCallback == nil {
 		return func() (any, bool) { return nil, false }
 	}
 
@@ -263,7 +266,7 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 
 	numCol := int(m.api.GetNumCol(m.handle))
 	userSubscribed := make(map[abi.HighsInt]bool, len(userTypes))
-	toStartSet := make(map[abi.HighsInt]bool, len(interruptCallbackTypes)+len(userTypes))
+	toStartSet := make(map[abi.HighsInt]bool, len(interruptCallbackTypes)+len(userTypes)+1)
 	var toStart []abi.HighsInt
 
 	if needCancel {
@@ -272,6 +275,19 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 				toStartSet[ct] = true
 				toStart = append(toStart, ct)
 			}
+		}
+	}
+	var poolCBType abi.HighsInt = -1
+	if needPool {
+		switch poolMode {
+		case MIPSolutionPoolImproving:
+			poolCBType = abi.CallbackMipImprovingSolution
+		case MIPSolutionPoolAllFeasible:
+			poolCBType = abi.CallbackMipSolution
+		}
+		if poolCBType >= 0 && !toStartSet[poolCBType] {
+			toStartSet[poolCBType] = true
+			toStart = append(toStart, poolCBType)
 		}
 	}
 	if userFn != nil {
@@ -290,9 +306,11 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 	var panicMu sync.Mutex
 	var recoveredPanic any
 	var hasPanic atomic.Bool
+	var poolMu sync.Mutex
+	var pool []SavedMIPSolution
 
 	handler := func(cbType abi.HighsInt, message string, dataOut unsafe.Pointer, dataIn *abi.CallbackDataIn) {
-		allowInterrupt := cbType != abi.CallbackMipGetCutPool
+		allowInterrupt := cbType != abi.CallbackMipGetCutPool && cbType != abi.CallbackMipSolution
 		if (cancelled.Load() || hasPanic.Load()) && dataIn != nil {
 			if allowInterrupt {
 				dataIn.UserInterrupt = 1
@@ -301,11 +319,37 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 				return
 			}
 		}
-		if userFn == nil || !userSubscribed[cbType] {
+
+		wantPool := needPool && cbType == poolCBType
+		wantUser := userFn != nil && userSubscribed[cbType]
+		if !wantPool && !wantUser {
 			return
 		}
 
 		event := extractCallbackEvent(m.api, cbType, message, dataOut, numCol)
+		if wantPool && len(event.MIPSolution) > 0 {
+			rec := SavedMIPSolution{
+				Objective:      event.Objective,
+				ColValues:      append([]float64(nil), event.MIPSolution...),
+				RunningTime:    event.RunningTime,
+				MIPNodeCount:   event.MIPNodeCount,
+				MIPPrimalBound: event.MIPPrimalBound,
+				MIPDualBound:   event.MIPDualBound,
+				MIPGap:         event.MIPGap,
+			}
+			poolMu.Lock()
+			if poolMax > 0 && len(pool) >= poolMax {
+				copy(pool, pool[1:])
+				pool[len(pool)-1] = rec
+			} else {
+				pool = append(pool, rec)
+			}
+			poolMu.Unlock()
+		}
+		if !wantUser {
+			return
+		}
+
 		action := &CallbackAction{
 			active:          true,
 			forbidInterrupt: !allowInterrupt,
@@ -370,6 +414,11 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 			<-watchDone
 		}
 		unregister()
+		if needPool {
+			poolMu.Lock()
+			m.savedMIPSolutions = pool
+			poolMu.Unlock()
+		}
 		if hasPanic.Load() {
 			panicMu.Lock()
 			v := recoveredPanic
