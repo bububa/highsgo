@@ -471,15 +471,19 @@ sol, err := m.Solve(ctx)
 ## 15. Presolve / Postsolve, Model Readback & Option Introspection
 
 ```go
-// Inspect presolved LP, partial slices, IIS sub-LP, or full model spec.
+// Inspect presolved LP, standard-form LP, partial slices, IIS sub-LP, or full model spec.
 _ = m.EnsureColwise()
 _ = m.Presolve()
-presolved, _ := m.PresolvedLP()
+presolved, _ := m.PresolvedLP(highs.MatrixFormatColwise)
+sf, _ := m.StandardFormLP() // min Offset + Cost^T x_sf s.t. A*x_sf = RHS, x_sf >= 0
+// sf.ToModelSpec() can be passed directly to PassModel; map solutions back with:
+// origX, _ := sf.RecoverColValues(solSF.ColValues)
+// origObj := sf.OriginalObjective(solSF.Objective)
 subsetVars, _ := m.VarsByRange(x, y)
 subsetRows, _ := m.ConstraintsBySet(c1)
 iisLP, _ := m.IISLP(highs.MatrixFormatColwise)
-fullSpec, _ := m.Model()
-_, _, _, _, _ = presolved, subsetVars, subsetRows, iisLP, fullSpec
+fullSpec, _ := m.Model(highs.MatrixFormatColwise)
+_, _, _, _, _, _ = presolved, sf, subsetVars, subsetRows, iisLP, fullSpec
 
 // Inspect option/info metadata, set options from strings, reset defaults, or query HiGHS git hash.
 fmt.Println("libhighs git hash:", lib.GitHash())

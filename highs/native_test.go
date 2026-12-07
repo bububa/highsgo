@@ -2222,3 +2222,217 @@ func TestNativeMIPSolutionPool(t *testing.T) {
 		t.Fatalf("saved2[0].ColValues len = %d, want %d", len(saved2[0].ColValues), len(vars2))
 	}
 }
+
+func TestNativeStandardFormLP(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	ctx := context.Background()
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+
+	verifyRoundTrip := func(t *testing.T, name string, m *highs.Model) {
+		t.Helper()
+		origLP, err := m.LP(highs.MatrixFormatRowwise)
+		if err != nil {
+			t.Fatalf("%s: LP(Rowwise): %v", name, err)
+		}
+		solOrig, err := m.Solve(ctx)
+		if err != nil || !solOrig.IsOptimal() {
+			t.Fatalf("%s: Solve original = (%+v, %v)", name, solOrig, err)
+		}
+
+		sf, err := m.StandardFormLP()
+		if err != nil {
+			t.Fatalf("%s: StandardFormLP: %v", name, err)
+		}
+
+		mSF, err := lib.NewModel()
+		if err != nil {
+			t.Fatalf("%s: NewModel sf: %v", name, err)
+		}
+		defer mSF.Close()
+		_ = mSF.SetOutputFlag(false)
+		if err := mSF.PassModel(sf.ToModelSpec()); err != nil {
+			t.Fatalf("%s: PassModel(sf.ToModelSpec()): %v", name, err)
+		}
+		solSF, err := mSF.Solve(ctx)
+		if err != nil || !solSF.IsOptimal() {
+			t.Fatalf("%s: Solve standard form = (%+v, %v)", name, solSF, err)
+		}
+
+		gotObj := sf.OriginalObjective(solSF.Objective)
+		relDiff := math.Abs(gotObj-solOrig.Objective) / math.Max(1.0, math.Abs(solOrig.Objective))
+		if relDiff >= 1e-10 {
+			t.Fatalf("%s: objective mismatch: orig=%v sf->orig=%v (relDiff=%g)", name, solOrig.Objective, gotObj, relDiff)
+		}
+
+		xOrig, err := sf.RecoverColValues(solSF.ColValues)
+		if err != nil {
+			t.Fatalf("%s: RecoverColValues: %v", name, err)
+		}
+		if len(xOrig) != len(origLP.ColCosts) {
+			t.Fatalf("%s: recovered len = %d, want %d", name, len(xOrig), len(origLP.ColCosts))
+		}
+		for j, x := range xOrig {
+			if x < origLP.ColLowers[j]-1e-7 || x > origLP.ColUppers[j]+1e-7 {
+				t.Fatalf("%s: recovered x[%d]=%v violates bounds [%v, %v]", name, j, x, origLP.ColLowers[j], origLP.ColUppers[j])
+			}
+		}
+		nnz := len(origLP.A.Values)
+		for r := range origLP.RowLowers {
+			act := 0.0
+			if nnz > 0 {
+				s := int(origLP.A.Starts[r])
+				e := nnz
+				if r+1 < len(origLP.RowLowers) {
+					e = int(origLP.A.Starts[r+1])
+				}
+				for k := s; k < e; k++ {
+					act += origLP.A.Values[k] * xOrig[origLP.A.Indices[k]]
+				}
+			}
+			if act < origLP.RowLowers[r]-1e-7 || act > origLP.RowUppers[r]+1e-7 {
+				t.Fatalf("%s: recovered row[%d] activity=%v violates [%v, %v]", name, r, act, origLP.RowLowers[r], origLP.RowUppers[r])
+			}
+		}
+		recomputedObj := origLP.Offset
+		for j, c := range origLP.ColCosts {
+			recomputedObj += c * xOrig[j]
+		}
+		assertNear(t, name+" recovered objective", recomputedObj, solOrig.Objective, 1e-7)
+	}
+
+	// 1. Upstream TestLpSolvers.cpp TEST_CASE("standard-form-lp") (Minimize).
+	baseSpec := highs.ModelSpec{
+		Sense:     highs.Minimize,
+		Offset:    -0.5,
+		ColCosts:  []float64{1, 1, 1, -1},
+		ColLowers: []float64{1, negInf, negInf, -1},
+		ColUppers: []float64{posInf, posInf, 2, 3},
+		RowLowers: []float64{0, 1, negInf},
+		RowUppers: []float64{4, posInf, 4},
+		A: highs.SparseMatrix{
+			Format:  highs.MatrixFormatColwise,
+			Starts:  []int32{0, 2, 4, 6},
+			Indices: []int32{0, 2, 0, 1, 1, 2, 0, 2},
+			Values:  []float64{1, 1, 1, 1, 1, 1, 1, 1},
+		},
+	}
+
+	m1, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel m1: %v", err)
+	}
+	defer m1.Close()
+	_ = m1.SetOutputFlag(false)
+	if err := m1.PassModel(baseSpec); err != nil {
+		t.Fatalf("PassModel baseSpec: %v", err)
+	}
+	verifyRoundTrip(t, "upstream-min", m1)
+
+	// 2. Add fixed column, fixed equality row, free row, and switch to Maximize.
+	m2, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel m2: %v", err)
+	}
+	defer m2.Close()
+	_ = m2.SetOutputFlag(false)
+	if err := m2.PassModel(baseSpec); err != nil {
+		t.Fatalf("PassModel m2: %v", err)
+	}
+	fixedVar, err := m2.AddVar(1.0, 1.0, -2.0)
+	if err != nil {
+		t.Fatalf("AddVar fixed col: %v", err)
+	}
+	for _, entry := range []struct {
+		row highs.Constraint
+		val float64
+	}{{0, -1}, {1, 1}, {2, -1}} {
+		if err := m2.SetCoeff(entry.row, fixedVar, entry.val); err != nil {
+			t.Fatalf("SetCoeff(%d, fixedVar): %v", entry.row, err)
+		}
+	}
+	if _, err := m2.AddEQ(1.0,
+		highs.Term{Var: 0, Coeff: -2},
+		highs.Term{Var: 1, Coeff: -1},
+		highs.Term{Var: 2, Coeff: 1},
+		highs.Term{Var: 3, Coeff: 3},
+	); err != nil {
+		t.Fatalf("AddEQ fixed row: %v", err)
+	}
+	if _, err := m2.AddConstraint(negInf, posInf,
+		highs.Term{Var: 0, Coeff: 2},
+		highs.Term{Var: 1, Coeff: -3},
+	); err != nil {
+		t.Fatalf("AddConstraint free row: %v", err)
+	}
+	if err := m2.SetObjectiveSense(highs.Maximize); err != nil {
+		t.Fatalf("SetObjectiveSense(Maximize): %v", err)
+	}
+	verifyRoundTrip(t, "upstream-max-fixed-free", m2)
+
+	// 3. PresolvedLP -> ModelSpec.StandardFormLP round-trip on a model that stays non-empty after presolve.
+	m3, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel m3: %v", err)
+	}
+	defer m3.Close()
+	_ = m3.SetOutputFlag(false)
+	m3Vars := make([]highs.Var, 4)
+	costs := []float64{-3, -5, -4, -2}
+	for i := range m3Vars {
+		v, err := m3.AddContinuousVar(0, 10, costs[i])
+		if err != nil {
+			t.Fatalf("AddContinuousVar m3[%d]: %v", i, err)
+		}
+		m3Vars[i] = v
+	}
+	_, _ = m3.AddLE(12, highs.Term{Var: m3Vars[0], Coeff: 2}, highs.Term{Var: m3Vars[1], Coeff: 1}, highs.Term{Var: m3Vars[2], Coeff: 3}, highs.Term{Var: m3Vars[3], Coeff: 1})
+	_, _ = m3.AddLE(10, highs.Term{Var: m3Vars[0], Coeff: 1}, highs.Term{Var: m3Vars[1], Coeff: 3}, highs.Term{Var: m3Vars[2], Coeff: 1}, highs.Term{Var: m3Vars[3], Coeff: 2})
+	_, _ = m3.AddGE(3, highs.Term{Var: m3Vars[0], Coeff: 1}, highs.Term{Var: m3Vars[1], Coeff: 1}, highs.Term{Var: m3Vars[2], Coeff: 2}, highs.Term{Var: m3Vars[3], Coeff: 1})
+	if err := m3.Presolve(); err != nil {
+		t.Fatalf("m3.Presolve: %v", err)
+	}
+	presolved, err := m3.PresolvedLP(highs.MatrixFormatColwise)
+	if err != nil {
+		t.Fatalf("PresolvedLP: %v", err)
+	}
+	if len(presolved.ColCosts) == 0 || len(presolved.RowLowers) == 0 {
+		t.Fatalf("expected non-empty presolved LP, got %d cols x %d rows", len(presolved.ColCosts), len(presolved.RowLowers))
+	}
+	sfPresolved, err := presolved.StandardFormLP()
+	if err != nil {
+		t.Fatalf("presolved.StandardFormLP: %v", err)
+	}
+	mPresolvedSF, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel presolved sf: %v", err)
+	}
+	defer mPresolvedSF.Close()
+	_ = mPresolvedSF.SetOutputFlag(false)
+	if err := mPresolvedSF.PassModel(sfPresolved.ToModelSpec()); err != nil {
+		t.Fatalf("PassModel presolved sf: %v", err)
+	}
+	solPresolvedSF, err := mPresolvedSF.Solve(ctx)
+	if err != nil || !solPresolvedSF.IsOptimal() {
+		t.Fatalf("Solve presolved sf = (%+v, %v)", solPresolvedSF, err)
+	}
+	solM3, err := m3.Solve(ctx)
+	if err != nil || !solM3.IsOptimal() {
+		t.Fatalf("Solve m3 = (%+v, %v)", solM3, err)
+	}
+	assertNear(t, "presolved standard-form objective", sfPresolved.OriginalObjective(solPresolvedSF.Objective), solM3.Objective, 1e-7)
+
+	// 4. Empty model (mirrors upstream TEST_CASE("standard-form-empty-lp")).
+	mEmpty, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel empty: %v", err)
+	}
+	defer mEmpty.Close()
+	sfEmpty, err := mEmpty.StandardFormLP()
+	if err != nil {
+		t.Fatalf("empty StandardFormLP: %v", err)
+	}
+	if sfEmpty.NumCol != 0 || sfEmpty.NumRow != 0 || sfEmpty.NumNz() != 0 {
+		t.Fatalf("empty StandardFormLP dims = (%d, %d, %d), want (0, 0, 0)", sfEmpty.NumCol, sfEmpty.NumRow, sfEmpty.NumNz())
+	}
+}

@@ -89,7 +89,7 @@ func main() {
 | User callbacks (logs, MIP progress, cut pool, solution injection) | Supported | `Model.SetCallback`, `Model.ClearCallback`, `CallbackMipGetCutPool`, `CutPool`, `CallbackAction` |
 | Sensitivity analysis (LP ranging) | Supported | `Model.Ranging` |
 | Presolve, postsolve, crossover & scaling | Supported | `Presolve`, `Postsolve`, `Crossover`, `ScaleVar`, `ScaleConstraint` |
-| Model / LP / presolved / fixed LP & slice readback | Supported | `Model`, `LP`, `PresolvedLP`, `FixedLP`, `VarsByRange/Set`, `ConstraintsByRange/Set`, `EnsureColwise/Rowwise` |
+| Model / LP / presolved / fixed / standard-form LP & slice readback | Supported | `Model`, `LP`, `PresolvedLP`, `FixedLP`, `StandardFormLP`, `VarsByRange/Set`, `ConstraintsByRange/Set`, `EnsureColwise/Rowwise` |
 | Simplex basis linear algebra | Supported | `BasicVariables`, `BasisInverseRow/Col`, `BasisSolve`, `BasisTransposeSolve`, `ReducedRow/Column` |
 | Matrix-free QP Hessian Oracle (v1.16.0) | Supported | `PassHessianOracle`, `CheckHessianOracle` |
 | HiPO interior-point solver plugin (opt-in) | Supported | `WithHiPOExtras(true)`, `Library.AutoInitExtras`, `Library.InitExtras`, `WithSolver("hipo")` |
