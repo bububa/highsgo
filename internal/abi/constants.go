@@ -159,6 +159,14 @@ const (
 	CallbackDataOutMipDualBound          = "mip_dual_bound"
 	CallbackDataOutMipGap                = "mip_gap"
 	CallbackDataOutMipSolution           = "mip_solution"
+	CallbackDataOutCutpoolNumCol         = "cutpool_num_col"
+	CallbackDataOutCutpoolNumCut         = "cutpool_num_cut"
+	CallbackDataOutCutpoolNumNz          = "cutpool_num_nz"
+	CallbackDataOutCutpoolStart          = "cutpool_start"
+	CallbackDataOutCutpoolIndex          = "cutpool_index"
+	CallbackDataOutCutpoolValue          = "cutpool_value"
+	CallbackDataOutCutpoolLower          = "cutpool_lower"
+	CallbackDataOutCutpoolUpper          = "cutpool_upper"
 	CallbackDataOutQpSolution            = "qp_solution"
 )
 

@@ -745,6 +745,7 @@ const (
 	CallbackMipImprovingSolution
 	CallbackMipLogging
 	CallbackMipInterrupt
+	CallbackMipGetCutPool
 	CallbackMipUserSolution
 	CallbackQpFirstFeasiblePoint
 	CallbackQpInterrupt
@@ -767,6 +768,8 @@ func (c CallbackType) String() string {
 		return "MipLogging"
 	case CallbackMipInterrupt:
 		return "MipInterrupt"
+	case CallbackMipGetCutPool:
+		return "MipGetCutPool"
 	case CallbackMipUserSolution:
 		return "MipUserSolution"
 	case CallbackQpFirstFeasiblePoint:
@@ -796,6 +799,8 @@ func (c CallbackType) toABI() (abi.HighsInt, bool) {
 		return abi.CallbackMipLogging, true
 	case CallbackMipInterrupt:
 		return abi.CallbackMipInterrupt, true
+	case CallbackMipGetCutPool:
+		return abi.CallbackMipGetCutPool, true
 	case CallbackMipUserSolution:
 		return abi.CallbackMipUserSolution, true
 	case CallbackQpFirstFeasiblePoint:
@@ -825,6 +830,8 @@ func callbackTypeFromABI(v abi.HighsInt) CallbackType {
 		return CallbackMipLogging
 	case abi.CallbackMipInterrupt:
 		return CallbackMipInterrupt
+	case abi.CallbackMipGetCutPool:
+		return CallbackMipGetCutPool
 	case abi.CallbackMipUserSolution:
 		return CallbackMipUserSolution
 	case abi.CallbackQpFirstFeasiblePoint:
@@ -857,6 +864,50 @@ type CallbackEvent struct {
 	MIPGap               float64
 	MIPSolution          []float64
 	QPSolution           []float64
+	CutPool              *CutPool
+}
+
+// CutPool holds a Go-owned snapshot of the MIP root-node cutting-plane pool
+// delivered to CallbackMipGetCutPool callbacks.
+//
+// Each cut i in [0, NumCuts) is stored in CSR (row-wise) format:
+//
+//	Lower[i] <= sum_{k=Starts[i]}^{Starts[i+1]-1} Values[k] * x[Indices[k]] <= Upper[i]
+//
+// Starts has length NumCuts + 1 (when NumCuts > 0), with Starts[NumCuts] == len(Values).
+// All slices are Go-owned copies safe to retain after the callback returns.
+type CutPool struct {
+	NumCols int
+	NumCuts int
+	Starts  []int32
+	Indices []int32
+	Values  []float64
+	Lower   []float64
+	Upper   []float64
+}
+
+// Cut returns the sparse linear terms and bounds [lower, upper] of cut i
+// (0 <= i < NumCuts). Returns ok=false if cp is nil or i is out of range.
+func (cp *CutPool) Cut(i int) (terms []Term, lower, upper float64, ok bool) {
+	if cp == nil || i < 0 || i >= cp.NumCuts {
+		return nil, 0, 0, false
+	}
+	if i+1 >= len(cp.Starts) || i >= len(cp.Lower) || i >= len(cp.Upper) {
+		return nil, 0, 0, false
+	}
+	start := int(cp.Starts[i])
+	end := int(cp.Starts[i+1])
+	if start < 0 || end < start || end > len(cp.Indices) || end > len(cp.Values) {
+		return nil, 0, 0, false
+	}
+	terms = make([]Term, end-start)
+	for k := start; k < end; k++ {
+		terms[k-start] = Term{
+			Var:   Var(cp.Indices[k]),
+			Coeff: cp.Values[k],
+		}
+	}
+	return terms, cp.Lower[i], cp.Upper[i], true
 }
 
 // CallbackFunc handles HiGHS solver events during Model.Solve or

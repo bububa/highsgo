@@ -108,6 +108,8 @@ type fakeModelState struct {
 	// P3 mock state
 	ensureColwiseCount int
 	ensureRowwiseCount int
+	hessianDim         abi.HighsInt
+	hessianNz          abi.HighsInt
 }
 
 type fakeBackend struct {
@@ -291,7 +293,12 @@ func newFakeBackend() *fakeBackend {
 			st.rows = make([]fakeRow, int(numRow))
 			return abi.StatusOK
 		},
-		PassHessian: func(uintptr, abi.HighsInt, abi.HighsInt, abi.HighsInt, *abi.HighsInt, *abi.HighsInt, *float64) abi.HighsInt {
+		PassHessian: func(h uintptr, dim, numNz, format abi.HighsInt, starts, idx *abi.HighsInt, val *float64) abi.HighsInt {
+			st := get(h)
+			st.mu.Lock()
+			defer st.mu.Unlock()
+			st.hessianDim = dim
+			st.hessianNz = numNz
 			return abi.StatusOK
 		},
 		ChangeObjectiveSense: func(h uintptr, sense abi.HighsInt) abi.HighsInt {
@@ -2423,4 +2430,132 @@ func TestModelMockP3Utilities(t *testing.T) {
 		t.Fatalf("SetCallback(CallbackPdlpInterrupt): %v", err)
 	}
 	_ = m.ClearCallback()
+}
+
+func TestModelMockCutPoolAndQuadExpr(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, 10, 0)
+	y, _ := m.AddContinuousVar(0, 10, 0)
+	z, _ := m.AddContinuousVar(0, 10, 0)
+
+	// 1. CutPool extraction, Cut(i), defensive copying, and forbidInterrupt guard.
+	if CallbackMipGetCutPool.String() != "MipGetCutPool" {
+		t.Fatalf("CallbackMipGetCutPool.String() = %q", CallbackMipGetCutPool.String())
+	}
+	var (
+		cpNumCol = abi.HighsInt(3)
+		cpNumCut = abi.HighsInt(2)
+		cpNumNz  = abi.HighsInt(3)
+		cpStart  = []abi.HighsInt{0, 2, 3}
+		cpIndex  = []abi.HighsInt{0, 1, 2}
+		cpValue  = []float64{1.5, -2.0, 4.0}
+		cpLower  = []float64{-math.Inf(1), 1.0}
+		cpUpper  = []float64{5.0, math.Inf(1)}
+	)
+	items := map[string]unsafe.Pointer{
+		abi.CallbackDataOutCutpoolNumCol: unsafe.Pointer(&cpNumCol),
+		abi.CallbackDataOutCutpoolNumCut: unsafe.Pointer(&cpNumCut),
+		abi.CallbackDataOutCutpoolNumNz:  unsafe.Pointer(&cpNumNz),
+		abi.CallbackDataOutCutpoolStart:  unsafe.Pointer(&cpStart[0]),
+		abi.CallbackDataOutCutpoolIndex:  unsafe.Pointer(&cpIndex[0]),
+		abi.CallbackDataOutCutpoolValue:  unsafe.Pointer(&cpValue[0]),
+		abi.CallbackDataOutCutpoolLower:  unsafe.Pointer(&cpLower[0]),
+		abi.CallbackDataOutCutpoolUpper:  unsafe.Pointer(&cpUpper[0]),
+	}
+	ev := extractCallbackEvent(b.api, abi.CallbackMipGetCutPool, "MIP cut pool", unsafe.Pointer(&items), 3)
+	// Mutate backing slices to prove ev.CutPool holds independent Go-owned copies.
+	cpValue[0] = 999
+	cpUpper[0] = -999
+	if ev.Type != CallbackMipGetCutPool || ev.CutPool == nil || ev.CutPool.NumCols != 3 || ev.CutPool.NumCuts != 2 {
+		t.Fatalf("unexpected CutPool event: %+v", ev)
+	}
+	terms0, lo0, hi0, ok := ev.CutPool.Cut(0)
+	if !ok || len(terms0) != 2 || terms0[0].Var != x || terms0[0].Coeff != 1.5 || terms0[1].Var != y || terms0[1].Coeff != -2.0 || !math.IsInf(lo0, -1) || hi0 != 5.0 {
+		t.Fatalf("Cut(0) = (%+v, %v, %v, %v)", terms0, lo0, hi0, ok)
+	}
+	terms1, lo1, hi1, ok := ev.CutPool.Cut(1)
+	if !ok || len(terms1) != 1 || terms1[0].Var != z || terms1[0].Coeff != 4.0 || lo1 != 1.0 || !math.IsInf(hi1, 1) {
+		t.Fatalf("Cut(1) = (%+v, %v, %v, %v)", terms1, lo1, hi1, ok)
+	}
+	if _, _, _, ok := ev.CutPool.Cut(2); ok {
+		t.Fatal("Cut(2) should return ok=false")
+	}
+	dataIn := &abi.CallbackDataIn{}
+	cutAct := &CallbackAction{active: true, forbidInterrupt: true, api: b.api, dataIn: dataIn, numCol: 3}
+	cutAct.Interrupt()
+	if dataIn.UserInterrupt != 0 {
+		t.Fatalf("UserInterrupt on CallbackMipGetCutPool = %d, want 0", dataIn.UserInterrupt)
+	}
+
+	// 2. QuadExpr algebra, symmetry folding, cancellation, AddSquaredLinExpr, and HessianSpec.
+	q := NewQuadExpr().
+		AddSquare(1.0, x).  // +1*x^2 -> Q[0,0] += 2
+		AddQuad(2.0, x, y). // +2*x*y -> Q[1,0] += 2
+		AddQuad(1.0, y, x). // +1*y*x -> Q[1,0] += 1 (total 3)
+		AddSquare(2.0, y).  // +2*y^2 -> Q[1,1] += 4
+		AddQuad(5.0, x, z). // +5*x*z
+		SubQuad(5.0, z, x). // -5*z*x -> cancels to 0
+		Sub(4.0, x).
+		Sub(6.0, y).
+		AddConst(7.0)
+	h, err := q.HessianSpec(3)
+	if err != nil {
+		t.Fatalf("HessianSpec: %v", err)
+	}
+	if h.Dim != 3 || h.Format != HessianFormatTriangular || len(h.Starts) != 3 || len(h.Indices) != 3 {
+		t.Fatalf("unexpected HessianSpec: %+v", h)
+	}
+	// Column 0: (0,0)=2, (1,0)=3; Column 1: (1,1)=4; Column 2: empty.
+	if h.Starts[0] != 0 || h.Starts[1] != 2 || h.Starts[2] != 3 ||
+		h.Indices[0] != 0 || h.Values[0] != 2 ||
+		h.Indices[1] != 1 || h.Values[1] != 3 ||
+		h.Indices[2] != 1 || h.Values[2] != 4 {
+		t.Fatalf("unexpected CSC Hessian entries: %+v", h)
+	}
+
+	// AddSquaredLinExpr: 0.5 * (x - 2*y + 3)^2 = 0.5*x^2 - 2*x*y + 2*y^2 + 3*x - 6*y + 4.5
+	sq := NewQuadExpr().AddSquaredLinExpr(0.5, NewExpr().Add(1, x).Sub(2, y).AddConst(3))
+	sqH, err := sq.HessianSpec(3)
+	if err != nil {
+		t.Fatalf("sq HessianSpec: %v", err)
+	}
+	// Q[0,0]=1, Q[1,0]=-2, Q[1,1]=4, const=4.5
+	if sq.Const() != 4.5 || len(sqH.Values) != 3 || sqH.Values[0] != 1 || sqH.Values[1] != -2 || sqH.Values[2] != 4 {
+		t.Fatalf("unexpected AddSquaredLinExpr result: const=%v H=%+v", sq.Const(), sqH)
+	}
+
+	// SetQuadObjective & SetExprObjective.
+	st := b.models[m.handle]
+	if err := m.SetQuadObjective(q, Minimize); err != nil {
+		t.Fatalf("SetQuadObjective: %v", err)
+	}
+	if st.sense != abi.ObjSenseMinimize || st.offset != 7.0 || st.cols[0].cost != -4 || st.cols[1].cost != -6 || st.cols[2].cost != 0 || st.hessianDim != 3 || st.hessianNz != 3 {
+		t.Fatalf("unexpected model state after SetQuadObjective: sense=%d offset=%v costs=[%v,%v,%v] hessian=(%d,%d)",
+			st.sense, st.offset, st.cols[0].cost, st.cols[1].cost, st.cols[2].cost, st.hessianDim, st.hessianNz)
+	}
+	if err := m.SetExprObjective(NewExpr().Add(3, x).AddConst(2), Maximize); err != nil {
+		t.Fatalf("SetExprObjective: %v", err)
+	}
+	if st.sense != abi.ObjSenseMaximize || st.offset != 2.0 || st.cols[0].cost != 3 || st.cols[1].cost != 0 || st.hessianDim != 0 || st.hessianNz != 0 {
+		t.Fatalf("unexpected model state after SetExprObjective: sense=%d offset=%v costs=[%v,%v] hessian=(%d,%d)",
+			st.sense, st.offset, st.cols[0].cost, st.cols[1].cost, st.hessianDim, st.hessianNz)
+	}
+
+	// Validation errors must fail closed.
+	if err := m.SetQuadObjective(NewQuadExpr().AddSquare(math.NaN(), x), Minimize); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("NaN quad coeff err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.SetQuadObjective(NewQuadExpr().AddQuad(1, x, Var(99)), Minimize); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("out-of-range var err = %v, want ErrInvalidInput", err)
+	}
+	if err := m.SetQuadObjective(q, SenseUnknown); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("invalid sense err = %v, want ErrInvalidInput", err)
+	}
 }

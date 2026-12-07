@@ -1714,3 +1714,152 @@ func TestNativeP3Utilities(t *testing.T) {
 		t.Fatalf("Solve with CallbackPdlpInterrupt = (%+v, %v)", sol, err)
 	}
 }
+
+func TestNativeCutPoolCallback(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel(highs.WithRandomSeed(1))
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	// Build a binary multi-knapsack MILP with a non-zero root integrality gap
+	// so HiGHS completes root-node cut separation and fires CallbackMipGetCutPool
+	// before branching (tiny instances that close the gap at the root return early).
+	const numItems = 24
+	const numKnapsacks = 6
+	vars := make([]highs.Var, numItems)
+	for i := 0; i < numItems; i++ {
+		profit := float64(17 + (i*13)%29)
+		v, err := m.AddBinaryVar(profit)
+		if err != nil {
+			t.Fatalf("AddBinaryVar(%d): %v", i, err)
+		}
+		vars[i] = v
+	}
+	_ = m.SetObjectiveSense(highs.Maximize)
+
+	for k := 0; k < numKnapsacks; k++ {
+		expr := highs.NewExpr()
+		totalW := 0.0
+		for i, v := range vars {
+			w := float64(7 + ((i+1)*(k+3)*11)%31)
+			expr.Add(w, v)
+			totalW += w
+		}
+		_, _ = m.AddExprLE(expr, math.Floor(totalW*0.42))
+	}
+	_ = m.SetOptionString("presolve", "off")
+	_ = m.SetOptionFloat("mip_heuristic_effort", 0)
+	_ = m.SetTimeLimit(5 * time.Second)
+
+	var (
+		gotEvent bool
+		savedCP  *highs.CutPool
+	)
+	if err := m.SetCallback(func(ev highs.CallbackEvent, act *highs.CallbackAction) {
+		if ev.Type == highs.CallbackMipGetCutPool {
+			gotEvent = true
+			savedCP = ev.CutPool
+			// Must be a safe no-op (never trip HiGHS's !interrupt invariant).
+			act.Interrupt()
+		}
+	}, highs.CallbackMipGetCutPool); err != nil {
+		t.Fatalf("SetCallback: %v", err)
+	}
+
+	sol, err := m.Solve(context.Background())
+	if err != nil || !sol.IsOptimal() {
+		t.Fatalf("Solve MILP = (%+v, %v)", sol, err)
+	}
+	// Close model before reading savedCP to verify Go-owned snapshot lifetime.
+	_ = m.Close()
+
+	if !gotEvent || savedCP == nil {
+		t.Fatalf("expected CallbackMipGetCutPool to fire with non-nil CutPool (gotEvent=%v)", gotEvent)
+	}
+	t.Logf("CallbackMipGetCutPool: NumCols=%d NumCuts=%d NumNz=%d", savedCP.NumCols, savedCP.NumCuts, len(savedCP.Values))
+	if savedCP.NumCols <= 0 {
+		t.Fatalf("CutPool.NumCols = %d, want > 0", savedCP.NumCols)
+	}
+	if savedCP.NumCuts > 0 {
+		if len(savedCP.Starts) != savedCP.NumCuts+1 || int(savedCP.Starts[savedCP.NumCuts]) != len(savedCP.Values) {
+			t.Fatalf("invalid CSR Starts: len=%d numCuts=%d numNz=%d", len(savedCP.Starts), savedCP.NumCuts, len(savedCP.Values))
+		}
+		terms, lo, hi, ok := savedCP.Cut(0)
+		if !ok || len(terms) == 0 || lo > hi {
+			t.Fatalf("Cut(0) = (%+v, %v, %v, %v)", terms, lo, hi, ok)
+		}
+	}
+}
+
+func TestNativeQuadExprObjective(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	// Minimize (x - 1.5)^2 + (y - 2.5)^2 + x*y + 3
+	// subject to x + y <= 4, x >= 0, y >= 0.
+	// Using AddSquaredLinExpr + AddQuad + AddConst.
+	// Unconstrained gradient:
+	//   d/dx = 2(x - 1.5) + y = 2x + y - 3 = 0
+	//   d/dy = 2(y - 2.5) + x = x + 2y - 5 = 0
+	// Solving: 3x = 1 => x = 1/3, y = 7/3 (x+y = 8/3 <= 4, feasible!)
+	// Objective at (1/3, 7/3):
+	//   (1/3 - 3/2)^2 + (7/3 - 5/2)^2 + (1/3)*(7/3) + 3
+	//   = (-7/6)^2 + (-1/6)^2 + 7/9 + 3
+	//   = 49/36 + 1/36 + 28/36 + 108/36 = 186/36 = 31/6 = 5.166666...
+	x, _ := m.AddContinuousVar(0, math.Inf(1), 0)
+	y, _ := m.AddContinuousVar(0, math.Inf(1), 0)
+	_, _ = m.AddExprLE(highs.NewExpr().AddVar(x).AddVar(y), 4)
+
+	qObj := highs.NewQuadExpr().
+		AddSquaredLinExpr(1, highs.NewExpr().AddVar(x).AddConst(-1.5)).
+		AddSquaredLinExpr(1, highs.NewExpr().AddVar(y).AddConst(-2.5)).
+		AddQuad(0.4, x, y).
+		AddQuad(0.6, y, x). // symmetric cross-term folds to 1.0 * x * y
+		AddConst(3)
+
+	if err := m.SetQuadObjective(qObj, highs.Minimize); err != nil {
+		t.Fatalf("SetQuadObjective(Minimize): %v", err)
+	}
+	sol, err := m.Solve(context.Background())
+	if err != nil || !sol.IsOptimal() {
+		t.Fatalf("Solve QP Minimize = (%+v, %v)", sol, err)
+	}
+	assertNear(t, "QP min x", sol.Value(x), 1.0/3.0, 1e-5)
+	assertNear(t, "QP min y", sol.Value(y), 7.0/3.0, 1e-5)
+	assertNear(t, "QP min obj", sol.Objective, 31.0/6.0, 1e-5)
+
+	// Switch to concave Maximize: -(x - 1)^2 - (y - 2)^2 + 10 => optimum at (1, 2), obj = 10.
+	qMax := highs.NewQuadExpr().
+		AddSquaredLinExpr(-1, highs.NewExpr().AddVar(x).AddConst(-1)).
+		AddSquaredLinExpr(-1, highs.NewExpr().AddVar(y).AddConst(-2)).
+		AddConst(10)
+	if err := m.SetQuadObjective(qMax, highs.Maximize); err != nil {
+		t.Fatalf("SetQuadObjective(Maximize): %v", err)
+	}
+	solMax, err := m.Solve(context.Background())
+	if err != nil || !solMax.IsOptimal() {
+		t.Fatalf("Solve QP Maximize = (%+v, %v)", solMax, err)
+	}
+	assertNear(t, "QP max x", solMax.Value(x), 1.0, 1e-5)
+	assertNear(t, "QP max y", solMax.Value(y), 2.0, 1e-5)
+	assertNear(t, "QP max obj", solMax.Objective, 10.0, 1e-5)
+
+	// Switch back to pure linear objective via SetExprObjective (clears Hessian):
+	// Maximize 2x + 5y + 1 s.t. x + y <= 4, x,y >= 0 => (0, 4), obj = 21.
+	if err := m.SetExprObjective(highs.NewExpr().Add(2, x).Add(5, y).AddConst(1), highs.Maximize); err != nil {
+		t.Fatalf("SetExprObjective: %v", err)
+	}
+	solLin, err := m.Solve(context.Background())
+	if err != nil || !solLin.IsOptimal() {
+		t.Fatalf("Solve LP after SetExprObjective = (%+v, %v)", solLin, err)
+	}
+	assertNear(t, "LP x", solLin.Value(x), 0.0, 1e-5)
+	assertNear(t, "LP y", solLin.Value(y), 4.0, 1e-5)
+	assertNear(t, "LP obj", solLin.Objective, 21.0, 1e-5)
+}

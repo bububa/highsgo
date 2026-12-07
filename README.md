@@ -86,14 +86,14 @@ func main() {
 | Infeasibility diagnostics & relaxation | Supported | `Model.IIS`, `Model.IISLP`, `WithIISStrategy`, `Model.FeasibilityRelaxation` |
 | Primal & dual certificate rays | Supported | `Model.PrimalRay`, `Model.DualRay`, `Model.DualUnboundednessDirection` |
 | Multi-objective lexicographic optimization | Supported | `Model.AddLinearObjective`, `Model.SetLinearObjectives`, `Model.ClearLinearObjectives` |
-| User callbacks (logs, MIP progress, solution injection) | Supported | `Model.SetCallback`, `Model.ClearCallback`, `CallbackAction` |
+| User callbacks (logs, MIP progress, cut pool, solution injection) | Supported | `Model.SetCallback`, `Model.ClearCallback`, `CallbackMipGetCutPool`, `CutPool`, `CallbackAction` |
 | Sensitivity analysis (LP ranging) | Supported | `Model.Ranging` |
 | Presolve, postsolve, crossover & scaling | Supported | `Presolve`, `Postsolve`, `Crossover`, `ScaleVar`, `ScaleConstraint` |
 | Model / LP / presolved / fixed LP & slice readback | Supported | `Model`, `LP`, `PresolvedLP`, `FixedLP`, `VarsByRange/Set`, `ConstraintsByRange/Set`, `EnsureColwise/Rowwise` |
 | Simplex basis linear algebra | Supported | `BasicVariables`, `BasisInverseRow/Col`, `BasisSolve`, `BasisTransposeSolve`, `ReducedRow/Column` |
 | Matrix-free QP Hessian Oracle (v1.16.0) | Supported | `PassHessianOracle`, `CheckHessianOracle` |
 | Option & solver-info introspection, reset & build metadata | Supported | `NumOptions`, `OptionType`, `*OptionValues`, `SetOptionValue`, `ResetOptions`, `InfoType/Int/Int64/Float`, `Library.GitHash` |
-| Zero-dependency linear expression builder | Supported | `NewExpr`, `LinExpr`, `AddExprConstraint` / `AddExprLE` / `AddExprGE` / `AddExprEQ` |
+| Zero-dependency linear & quadratic expression builders | Supported | `NewExpr`, `LinExpr`, `AddExpr*`, `SetExprObjective`, `NewQuadExpr`, `QuadExpr`, `SetQuadObjective` |
 | Solver options (typed + generic) | Supported | `WithTimeLimit`, `WithThreads`, `WithOutputFlag`, `WithMIPRelGap`, `SetOption*` / `GetOption*` |
 | Context deadlines & cooperative cancel | Supported | `Solve(ctx)` (`time_limit` + `Highs_setCallback` interrupt) |
 | Verified local discovery & auto-download | Supported | `AutoLoad(ctx, dir, opts...)`, `Load(path, sha256)` |

@@ -365,20 +365,32 @@ err := m.SetCallback(func(ev highs.CallbackEvent, action *highs.CallbackAction) 
 		if ev.MIPGap < 0.02 {
 			action.Interrupt()
 		}
+	case highs.CallbackMipGetCutPool:
+		if ev.CutPool != nil {
+			fmt.Printf("root cut pool: %d cuts (%d nnz)\n", ev.CutPool.NumCuts, len(ev.CutPool.Values))
+		}
 	}
-}, highs.CallbackLogging, highs.CallbackMipImprovingSolution)
+}, highs.CallbackLogging, highs.CallbackMipImprovingSolution, highs.CallbackMipGetCutPool)
 ```
 
 ---
 
-## 12. Linear Expression Builder (`LinExpr`)
+## 12. Linear & Quadratic Expression Builders (`LinExpr` & `QuadExpr`)
 
-Build readable linear constraints with constant terms shifted automatically to the constraint bounds (no external dependencies):
+Build readable linear constraints and quadratic objectives with zero external dependencies. `QuadExpr` uses natural algebraic coefficients (`AddSquare(a, x)` = `a*x^2`, `AddQuad(b, x, y)` = `b*x*y`) and automatically handles diagonal doubling and symmetric cross-term folding into HiGHS's lower-triangular `0.5 * x^T Q x` Hessian:
 
 ```go
-// Express: 2*x - y + 5 <= 12  (internally shifted to 2*x - y <= 7)
+// Linear constraint: 2*x - y + 5 <= 12  (internally shifted to 2*x - y <= 7)
 expr := highs.NewExpr().Add(2, x).Sub(1, y).AddConst(5)
 _, err := m.AddExprLE(expr, 12)
+
+// Quadratic objective: Minimize (x - 1.5)^2 + (y - 2.5)^2 + x*y + 3
+qObj := highs.NewQuadExpr().
+	AddSquaredLinExpr(1, highs.NewExpr().AddVar(x).AddConst(-1.5)).
+	AddSquaredLinExpr(1, highs.NewExpr().AddVar(y).AddConst(-2.5)).
+	AddQuad(1, x, y).
+	AddConst(3)
+err = m.SetQuadObjective(qObj, highs.Minimize)
 ```
 
 ---

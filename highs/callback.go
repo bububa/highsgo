@@ -36,6 +36,14 @@ var (
 	cbItemMipDualBound          = []byte(abi.CallbackDataOutMipDualBound + "\x00")
 	cbItemMipGap                = []byte(abi.CallbackDataOutMipGap + "\x00")
 	cbItemMipSolution           = []byte(abi.CallbackDataOutMipSolution + "\x00")
+	cbItemCutpoolNumCol         = []byte(abi.CallbackDataOutCutpoolNumCol + "\x00")
+	cbItemCutpoolNumCut         = []byte(abi.CallbackDataOutCutpoolNumCut + "\x00")
+	cbItemCutpoolNumNz          = []byte(abi.CallbackDataOutCutpoolNumNz + "\x00")
+	cbItemCutpoolStart          = []byte(abi.CallbackDataOutCutpoolStart + "\x00")
+	cbItemCutpoolIndex          = []byte(abi.CallbackDataOutCutpoolIndex + "\x00")
+	cbItemCutpoolValue          = []byte(abi.CallbackDataOutCutpoolValue + "\x00")
+	cbItemCutpoolLower          = []byte(abi.CallbackDataOutCutpoolLower + "\x00")
+	cbItemCutpoolUpper          = []byte(abi.CallbackDataOutCutpoolUpper + "\x00")
 	cbItemQpSolution            = []byte(abi.CallbackDataOutQpSolution + "\x00")
 )
 
@@ -96,11 +104,12 @@ func (m *Model) ClearCallback() error {
 // CallbackAction provides scoped solver interactions inside a CallbackFunc.
 // Methods return ErrClosed if invoked after the callback returns.
 type CallbackAction struct {
-	mu     sync.Mutex
-	active bool
-	api    *abi.API
-	dataIn *abi.CallbackDataIn
-	numCol int
+	mu              sync.Mutex
+	active          bool
+	forbidInterrupt bool
+	api             *abi.API
+	dataIn          *abi.CallbackDataIn
+	numCol          int
 }
 
 func (a *CallbackAction) invalidate() {
@@ -111,13 +120,15 @@ func (a *CallbackAction) invalidate() {
 }
 
 // Interrupt requests HiGHS to terminate the current solve cleanly.
+// Note: HiGHS forbids interrupting inside CallbackMipGetCutPool, where this
+// method is a safe no-op.
 func (a *CallbackAction) Interrupt() {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.active || a.dataIn == nil {
+	if !a.active || a.dataIn == nil || a.forbidInterrupt {
 		return
 	}
 	a.dataIn.UserInterrupt = 1
@@ -281,8 +292,11 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 	var hasPanic atomic.Bool
 
 	handler := func(cbType abi.HighsInt, message string, dataOut unsafe.Pointer, dataIn *abi.CallbackDataIn) {
+		allowInterrupt := cbType != abi.CallbackMipGetCutPool
 		if (cancelled.Load() || hasPanic.Load()) && dataIn != nil {
-			dataIn.UserInterrupt = 1
+			if allowInterrupt {
+				dataIn.UserInterrupt = 1
+			}
 			if hasPanic.Load() {
 				return
 			}
@@ -293,16 +307,17 @@ func (m *Model) attachCallbacksLocked(ctx context.Context) func() (any, bool) {
 
 		event := extractCallbackEvent(m.api, cbType, message, dataOut, numCol)
 		action := &CallbackAction{
-			active: true,
-			api:    m.api,
-			dataIn: dataIn,
-			numCol: numCol,
+			active:          true,
+			forbidInterrupt: !allowInterrupt,
+			api:             m.api,
+			dataIn:          dataIn,
+			numCol:          numCol,
 		}
 		defer action.invalidate()
 
 		defer func() {
 			if r := recover(); r != nil {
-				if dataIn != nil {
+				if dataIn != nil && allowInterrupt {
 					dataIn.UserInterrupt = 1
 				}
 				panicMu.Lock()
@@ -420,5 +435,51 @@ func extractCallbackEvent(api *abi.API, cbType abi.HighsInt, message string, dat
 			ev.QPSolution = append([]float64(nil), src...)
 		}
 	}
+	if cbType == abi.CallbackMipGetCutPool {
+		ev.CutPool = extractCutPool(api, dataOut)
+	}
 	return ev
+}
+
+func extractCutPool(api *abi.API, dataOut unsafe.Pointer) *CutPool {
+	var numCol, numCut, numNz int
+	if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolNumCol[0]); p != nil {
+		numCol = max(0, int(*(*abi.HighsInt)(p)))
+	}
+	if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolNumCut[0]); p != nil {
+		numCut = max(0, int(*(*abi.HighsInt)(p)))
+	}
+	if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolNumNz[0]); p != nil {
+		numNz = max(0, int(*(*abi.HighsInt)(p)))
+	}
+
+	cp := &CutPool{
+		NumCols: numCol,
+		NumCuts: numCut,
+	}
+	if numCut > 0 {
+		if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolStart[0]); p != nil {
+			src := unsafe.Slice((*abi.HighsInt)(p), numCut+1)
+			cp.Starts = append([]int32(nil), src...)
+		}
+		if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolLower[0]); p != nil {
+			src := unsafe.Slice((*float64)(p), numCut)
+			cp.Lower = append([]float64(nil), src...)
+		}
+		if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolUpper[0]); p != nil {
+			src := unsafe.Slice((*float64)(p), numCut)
+			cp.Upper = append([]float64(nil), src...)
+		}
+	}
+	if numNz > 0 {
+		if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolIndex[0]); p != nil {
+			src := unsafe.Slice((*abi.HighsInt)(p), numNz)
+			cp.Indices = append([]int32(nil), src...)
+		}
+		if p := api.GetCallbackDataOutItem(dataOut, &cbItemCutpoolValue[0]); p != nil {
+			src := unsafe.Slice((*float64)(p), numNz)
+			cp.Values = append([]float64(nil), src...)
+		}
+	}
+	return cp
 }
