@@ -15,7 +15,7 @@ import "unsafe"
 // This invariant is enforced by TestSymbolsCoverEveryAPIField.
 type API struct {
 	// Version & ABI introspection.
-	// Version returns a borrowed static C string (e.g. "1.16.0").
+	// Version returns a borrowed static C string (e.g. "1.16.1").
 	Version func() *byte
 	// VersionMajor returns the major version number.
 	VersionMajor func() HighsInt
@@ -47,6 +47,8 @@ type API struct {
 	ReleaseMemory func(highs uintptr) HighsInt
 	// ResetThreadScheduler releases thread-local scheduler resources on the calling OS thread.
 	ResetThreadScheduler func(blocking HighsInt)
+	// GetThreadSchedulerNumThreads returns the number of threads used by the calling OS thread's scheduler (0 if none).
+	GetThreadSchedulerNumThreads func() HighsInt
 
 	// Incremental & batch model construction.
 	// All array pointers are borrowed for the duration of the call.
@@ -262,6 +264,7 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_clearSolver", fptr: &a.ClearSolver},
 		{name: "Highs_releaseMemory", fptr: &a.ReleaseMemory},
 		{name: "Highs_resetThreadScheduler", fptr: &a.ResetThreadScheduler},
+		{name: "Highs_getThreadSchedulerNumThreads", fptr: &a.GetThreadSchedulerNumThreads},
 
 		// Model construction
 		{name: "Highs_addCol", fptr: &a.AddCol},

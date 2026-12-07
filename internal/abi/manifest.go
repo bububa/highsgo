@@ -9,18 +9,18 @@ import (
 // Pinned HiGHS release metadata.
 //
 // Artifacts are sourced from the official ERGO-Code MIT-licensed NuGet package
-// Highs.Native (https://www.nuget.org/packages/Highs.Native/1.16.0), which
+// Highs.Native (https://www.nuget.org/packages/Highs.Native/1.16.1), which
 // bundles self-contained shared libraries for macOS, Linux, and Windows.
 const (
-	PinnedVersion          = "1.16.0"
+	PinnedVersion          = "1.16.1"
 	PinnedMajor   HighsInt = 1
 	PinnedMinor   HighsInt = 16
-	PinnedPatch   HighsInt = 0
-	PinnedCommit           = "f3f113d230429a8c0014b12ab0dd1a3847e58c55"
+	PinnedPatch   HighsInt = 1
+	PinnedCommit           = "ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da"
 
 	DefaultDownloadBaseURL = "https://api.nuget.org/v3-flatcontainer/highs.native"
-	PinnedArchiveName      = "highs.native.1.16.0.nupkg"
-	PinnedArchiveSHA256    = "4adf6e561276b8c29a4e25b068a603109ef8e950ce21a52ced0e20cb4fae04ff"
+	PinnedArchiveName      = "highs.native.1.16.1.nupkg"
+	PinnedArchiveSHA256    = "e3195f3930d61319747d749365624fa29e93c08bcd3e672cff823de7569401a5"
 )
 
 // Artifact describes a pinned prebuilt libhighs shared library for one target platform.
@@ -49,7 +49,7 @@ var pinnedArtifacts = map[string]Artifact{
 		ArchiveEntry:       "runtimes/osx-arm64/native/highs.dylib",
 		LibraryFileName:    "libhighs.dylib",
 		CandidateFileNames: []string{"libhighs.dylib", "highs.dylib"},
-		SHA256:             "6df2c529ec865c12912bc25d0517bbb329acd4d10d7348e2963855642362dc8c",
+		SHA256:             "87aab0a5fcd5942179351d4121b7a5f92c3f8c3481859554d4a9208f78ae29cf",
 	},
 	"darwin/amd64": {
 		GOOS:               "darwin",
@@ -57,7 +57,7 @@ var pinnedArtifacts = map[string]Artifact{
 		ArchiveEntry:       "runtimes/osx-x64/native/highs.dylib",
 		LibraryFileName:    "libhighs.dylib",
 		CandidateFileNames: []string{"libhighs.dylib", "highs.dylib"},
-		SHA256:             "d1467df3066d62512967bb93f4acb82d3619abca75d2c3a82d5d1bd0728cce5d",
+		SHA256:             "4457813d7697ac6a9082c7bc00ba0cc869ee63e80a4cc66c36f77e545016794b",
 	},
 	"linux/amd64": {
 		GOOS:               "linux",
@@ -65,7 +65,7 @@ var pinnedArtifacts = map[string]Artifact{
 		ArchiveEntry:       "runtimes/linux-x64/native/highs.so",
 		LibraryFileName:    "libhighs.so",
 		CandidateFileNames: []string{"libhighs.so", "libhighs.so.1", "highs.so"},
-		SHA256:             "c36f5d1c44f2a1c2c6e910132ad284086e5e123b00fb77b0cc8ed2ae09c17877",
+		SHA256:             "8c87c005d4ec6fd47c29c7d38cb6d8d653922136b75d0d9ceadb0dd7bcc4a186",
 	},
 	"linux/arm64": {
 		GOOS:               "linux",
@@ -73,7 +73,7 @@ var pinnedArtifacts = map[string]Artifact{
 		ArchiveEntry:       "runtimes/linux-arm64/native/highs.so",
 		LibraryFileName:    "libhighs.so",
 		CandidateFileNames: []string{"libhighs.so", "libhighs.so.1", "highs.so"},
-		SHA256:             "83d1ebd43a1ee107549af061aba716bc9ab554ab4e4bcf211a5bd993019324b0",
+		SHA256:             "23ffe7606aee851981a050509503c96d3f20cdc53556890be405f5a0d6ec0db3",
 	},
 	"windows/amd64": {
 		GOOS:               "windows",
@@ -81,7 +81,7 @@ var pinnedArtifacts = map[string]Artifact{
 		ArchiveEntry:       "runtimes/win-x64/native/highs.dll",
 		LibraryFileName:    "highs.dll",
 		CandidateFileNames: []string{"highs.dll", "libhighs.dll"},
-		SHA256:             "d09f3928e1809d3506e9047762afe37f1b386bfea32172730b14bca90ec7613d",
+		SHA256:             "37877d8520e339fd3434d9cb6245b4355a0f9d50a6076debf9055845ae0a6872",
 	},
 	"windows/arm64": {
 		GOOS:               "windows",
@@ -89,7 +89,7 @@ var pinnedArtifacts = map[string]Artifact{
 		ArchiveEntry:       "runtimes/win-arm64/native/highs.dll",
 		LibraryFileName:    "highs.dll",
 		CandidateFileNames: []string{"highs.dll", "libhighs.dll"},
-		SHA256:             "eddd49ceeff11ff8ed2322bfb66d74c62dae9e5b2a097a3e0067e49bc21bbec9",
+		SHA256:             "d3ddd608dabb22687b87c9138854b71fcb8b352f06de7590f9691e447491a059",
 	},
 }
 

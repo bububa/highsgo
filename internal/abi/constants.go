@@ -1,6 +1,6 @@
 package abi
 
-// HighsInt is the C integer type used by the pinned HiGHS v1.16.0 shared libraries.
+// HighsInt is the C integer type used by the pinned HiGHS v1.16.1 shared libraries.
 // Verified against highs_c_api.h and Highs_getSizeofHighsInt() == 4.
 type HighsInt = int32
 
@@ -81,7 +81,7 @@ const (
 	BasisStatusNonbasic HighsInt = 4
 )
 
-// Model status values (kHighsModelStatus* in highs_c_api.h v1.16.0).
+// Model status values (kHighsModelStatus* in highs_c_api.h v1.16.1).
 const (
 	ModelStatusNotset                HighsInt = 0
 	ModelStatusLoadError             HighsInt = 1
@@ -105,7 +105,7 @@ const (
 	ModelStatusHighsInterrupt        HighsInt = 19
 )
 
-// Callback types (kHighsCallback* in highs_c_api.h v1.16.0).
+// Callback types (kHighsCallback* in highs_c_api.h v1.16.1).
 const (
 	CallbackLogging                  HighsInt = 0
 	CallbackSimplexInterrupt         HighsInt = 1
@@ -119,16 +119,17 @@ const (
 	CallbackMipUserSolution          HighsInt = 9
 	CallbackQpFirstFeasiblePoint     HighsInt = 10
 	CallbackQpInterrupt              HighsInt = 11
+	CallbackPdlpInterrupt            HighsInt = 12
 )
 
-// IIS strategy constants (kHighsIisStrategy* in highs_c_api.h v1.16.0).
+// IIS strategy constants (kHighsIisStrategy* in highs_c_api.h v1.16.1).
 const (
 	IisStrategyLight             HighsInt = 0
 	IisStrategyFromLpRowPriority HighsInt = 6
 	IisStrategyFromLpColPriority HighsInt = 14
 )
 
-// IIS bound status constants (kHighsIisBound* in highs_c_api.h v1.16.0).
+// IIS bound status constants (kHighsIisBound* in highs_c_api.h v1.16.1).
 const (
 	IisBoundFree  HighsInt = 1
 	IisBoundLower HighsInt = 2
@@ -136,7 +137,7 @@ const (
 	IisBoundBoxed HighsInt = 4
 )
 
-// IIS conflict status constants (kHighsIisStatus* in highs_c_api.h v1.16.0).
+// IIS conflict status constants (kHighsIisStatus* in highs_c_api.h v1.16.1).
 const (
 	IisStatusNotInConflict   HighsInt = -1
 	IisStatusMaybeInConflict HighsInt = 0
@@ -161,7 +162,7 @@ const (
 	CallbackDataOutQpSolution            = "qp_solution"
 )
 
-// Hessian oracle call types (kHighsHessianOracleCallType* in highs_c_api.h v1.16.0).
+// Hessian oracle call types (kHighsHessianOracleCallType* in highs_c_api.h v1.16.1).
 const (
 	HessianOracleCallTypeEntry   HighsInt = 0
 	HessianOracleCallTypeColumn  HighsInt = 1

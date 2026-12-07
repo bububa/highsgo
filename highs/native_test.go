@@ -1523,12 +1523,18 @@ func TestNativeHessianOracleQP(t *testing.T) {
 
 func TestNativeOptionIntrospectionAndGitHash(t *testing.T) {
 	lib := loadNativeLibrary(t)
-	// Official Highs.Native 1.16.0 Linux builds omit git metadata and return "".
+	if lib.Version() != "1.16.1" {
+		t.Fatalf("Library.Version() = %q, want 1.16.1", lib.Version())
+	}
+	// Official Highs.Native 1.16.1 Linux builds omit git metadata and return "".
 	t.Logf("Library.GitHash() = %q", lib.GitHash())
 	if runtime.GOOS == "darwin" || runtime.GOOS == "windows" {
 		if lib.GitHash() == "" {
 			t.Fatal("expected non-empty Library.GitHash() on darwin/windows")
 		}
+	}
+	if n, err := lib.ThreadSchedulerNumThreads(); err != nil || n < 0 {
+		t.Fatalf("ThreadSchedulerNumThreads() = (%d, %v), want >= 0", n, err)
 	}
 
 	m, err := lib.NewModel(highs.WithTimeLimit(12 * time.Second))
@@ -1698,5 +1704,13 @@ func TestNativeP3Utilities(t *testing.T) {
 		t.Fatalf("InfoFloat: %v", err)
 	} else {
 		assertNear(t, "InfoFloat objective", obj, 8.0, 1e-6)
+	}
+
+	// Verify CallbackPdlpInterrupt registration & solve cleanly on v1.16.1.
+	if err := m2.SetCallback(func(highs.CallbackEvent, *highs.CallbackAction) {}, highs.CallbackPdlpInterrupt); err != nil {
+		t.Fatalf("SetCallback(CallbackPdlpInterrupt): %v", err)
+	}
+	if sol, err := m2.Solve(context.Background()); err != nil || !sol.IsOptimal() {
+		t.Fatalf("Solve with CallbackPdlpInterrupt = (%+v, %v)", sol, err)
 	}
 }

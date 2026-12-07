@@ -8,7 +8,7 @@ This guide covers practical usage patterns for `github.com/bububa/highsgo/highs`
 
 ### Automatic discovery + verified download (`AutoLoad`)
 
-`AutoLoad` searches explicit paths, the versioned cache directory (`<downloadPath>/highs-1.16.0`), and OS standard library paths. If no verified library is found, it downloads the pinned `Highs.Native` archive, extracts the platform library to a `0700` cache directory, verifies its SHA-256 before atomic install, and loads it.
+`AutoLoad` searches explicit paths, the versioned cache directory (`<downloadPath>/highs-1.16.1`), and OS standard library paths. If no verified library is found, it downloads the pinned `Highs.Native` archive, extracts the platform library to a `0700` cache directory, verifies its SHA-256 before atomic install, and loads it.
 
 ```go
 ctx := context.Background()

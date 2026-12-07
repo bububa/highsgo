@@ -17,6 +17,7 @@ var interruptCallbackTypes = [...]abi.HighsInt{
 	abi.CallbackIpmInterrupt,
 	abi.CallbackMipInterrupt,
 	abi.CallbackQpInterrupt,
+	abi.CallbackPdlpInterrupt,
 }
 
 // Pre-allocated NUL-terminated callback data-out item names so callback

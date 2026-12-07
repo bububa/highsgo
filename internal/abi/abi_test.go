@@ -74,7 +74,7 @@ func TestConstantsAndLayout(t *testing.T) {
 	if ModelStatusOptimal != 7 || ModelStatusInfeasible != 8 || ModelStatusUnbounded != 10 || ModelStatusTimeLimit != 13 || ModelStatusInterrupt != 17 {
 		t.Fatalf("unexpected ModelStatus constants")
 	}
-	if CallbackSimplexInterrupt != 1 || CallbackIpmInterrupt != 2 || CallbackMipInterrupt != 6 || CallbackQpInterrupt != 11 {
+	if CallbackSimplexInterrupt != 1 || CallbackIpmInterrupt != 2 || CallbackMipInterrupt != 6 || CallbackQpInterrupt != 11 || CallbackPdlpInterrupt != 12 {
 		t.Fatalf("unexpected Callback interrupt constants")
 	}
 }
@@ -94,7 +94,7 @@ func TestManifestMetadata(t *testing.T) {
 			t.Fatalf("artifact %s has invalid SHA256: %v", key, err)
 		}
 	}
-	wantURL := "https://example.test/mirror/1.16.0/highs.native.1.16.0.nupkg"
+	wantURL := "https://example.test/mirror/1.16.1/highs.native.1.16.1.nupkg"
 	if got := DownloadURL("https://example.test/mirror/"); got != wantURL {
 		t.Fatalf("DownloadURL = %q, want %q", got, wantURL)
 	}

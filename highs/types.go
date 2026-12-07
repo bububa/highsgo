@@ -748,6 +748,7 @@ const (
 	CallbackMipUserSolution
 	CallbackQpFirstFeasiblePoint
 	CallbackQpInterrupt
+	CallbackPdlpInterrupt
 )
 
 func (c CallbackType) String() string {
@@ -772,6 +773,8 @@ func (c CallbackType) String() string {
 		return "QpFirstFeasiblePoint"
 	case CallbackQpInterrupt:
 		return "QpInterrupt"
+	case CallbackPdlpInterrupt:
+		return "PdlpInterrupt"
 	default:
 		return fmt.Sprintf("CallbackType(%d)", int(c))
 	}
@@ -799,6 +802,8 @@ func (c CallbackType) toABI() (abi.HighsInt, bool) {
 		return abi.CallbackQpFirstFeasiblePoint, true
 	case CallbackQpInterrupt:
 		return abi.CallbackQpInterrupt, true
+	case CallbackPdlpInterrupt:
+		return abi.CallbackPdlpInterrupt, true
 	default:
 		return 0, false
 	}
@@ -826,6 +831,8 @@ func callbackTypeFromABI(v abi.HighsInt) CallbackType {
 		return CallbackQpFirstFeasiblePoint
 	case abi.CallbackQpInterrupt:
 		return CallbackQpInterrupt
+	case abi.CallbackPdlpInterrupt:
+		return CallbackPdlpInterrupt
 	default:
 		return CallbackTypeUnknown
 	}

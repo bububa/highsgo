@@ -7,7 +7,7 @@
 [![GitHub license](https://img.shields.io/github/license/bububa/highsgo.svg)](https://github.com/bububa/highsgo/blob/master/LICENSE)
 [![GitHub release](https://github.com/bububa/highsgo/releases/)](https://github.com/bububa/highsgo/releases/)
 
-> Production-grade, pure-Go (`CGO_ENABLED=0`) [`purego`](https://github.com/ebitengine/purego) binding for the **HiGHS** optimization solver (`libhighs` `v1.16.0`, MIT license).
+> Production-grade, pure-Go (`CGO_ENABLED=0`) [`purego`](https://github.com/ebitengine/purego) binding for the **HiGHS** optimization solver (`libhighs` `v1.16.1`, MIT license).
 
 See **[USAGE.md](USAGE.md)** for complete LP, MILP, QP, `AutoLoad`, and cancellation examples, and **[DEVELOPMENT.md](DEVELOPMENT.md)** for architecture, testing, and upgrade workflows.
 
@@ -16,7 +16,7 @@ See **[USAGE.md](USAGE.md)** for complete LP, MILP, QP, `AutoLoad`, and cancella
 ## Highlights
 
 - **Zero `cgo`**: Compiles cleanly with `CGO_ENABLED=0` across platforms; only one external dependency (`github.com/ebitengine/purego`).
-- **Fail-closed native loader**: Validates absolute paths, symlink resolution, regular-file & Unix non-group/world-writable permissions, constant-time SHA-256 verification **before** `dlopen`, all-or-nothing symbol binding, version verification (`1.16.0`), and `sizeof(HighsInt) == 4` ABI verification.
+- **Fail-closed native loader**: Validates absolute paths, symlink resolution, regular-file & Unix non-group/world-writable permissions, constant-time SHA-256 verification **before** `dlopen`, all-or-nothing symbol binding, version verification (`1.16.1`), and `sizeof(HighsInt) == 4` ABI verification.
 - **Cross-platform `AutoLoad`**: Discovers verified local libraries (deduplicating symlinked physical files), or downloads, extracts, SHA-256-verifies, and atomically installs the official MIT-licensed `Highs.Native` package into a `0700` versioned cache directory.
 - **Ergonomic, safe modeling API**: Strongly typed Go API for continuous LP, 0-1 IP, MILP, and convex QP (`PassHessian` & `PassModel`), duplicate constraint term merging, Go-owned `*Solution` snapshots safe after `Model.Close()`, sane defaults (`output_flag=false`, `threads=1`), and concurrent-safe independent `*Model` instances.
 - **First-class `context.Context` support**: Tightens `time_limit` to context deadlines (restoring afterwards) and wires `ctx.Done()` into HiGHS interrupt callbacks via a single leak-free process-wide callback trampoline.
@@ -82,7 +82,7 @@ func main() {
 | Incremental & bulk model edits | Supported | `AddVars`, `AddConstraints`, `SetVarsCost/Bounds/Type`, `ClearIntegrality`, `DeleteVars/Constraints*` |
 | Warm start & LP basis | Supported | `SetSolution`, `SetSparseSolution`, `Basis`, `SetBasis`, `SetLogicalBasis` |
 | Model / solution / options file I/O & naming | Supported | `ReadModel`, `WriteModel`, `WritePresolvedModel`, `WriteSolution*`, `Read/WriteOptions*`, `Set*Name` / `*ByName` |
-| Long-running memory reclamation | Supported | `Model.ReleaseMemory`, `Library.ResetThreadScheduler` (requires `runtime.LockOSThread`) |
+| Long-running memory reclamation | Supported | `Model.ReleaseMemory`, `Library.ResetThreadScheduler`, `Library.ThreadSchedulerNumThreads` (requires `runtime.LockOSThread`) |
 | Infeasibility diagnostics & relaxation | Supported | `Model.IIS`, `Model.IISLP`, `WithIISStrategy`, `Model.FeasibilityRelaxation` |
 | Primal & dual certificate rays | Supported | `Model.PrimalRay`, `Model.DualRay`, `Model.DualUnboundednessDirection` |
 | Multi-objective lexicographic optimization | Supported | `Model.AddLinearObjective`, `Model.SetLinearObjectives`, `Model.ClearLinearObjectives` |
@@ -103,20 +103,20 @@ func main() {
 
 ## Pinned Binary Source & Platform Acceptance Matrix
 
-- **Pinned HiGHS version**: `1.16.0` (commit `f3f113d230429a8c0014b12ab0dd1a3847e58c55`, MIT license)
-- **Official binary distribution**: NuGet [`Highs.Native` `1.16.0`](https://api.nuget.org/v3-flatcontainer/highs.native/1.16.0/highs.native.1.16.0.nupkg) (archive SHA-256: `4adf6e561276b8c29a4e25b068a603109ef8e950ce21a52ced0e20cb4fae04ff`), chosen over `ERGO-Code/HiGHS` GitHub Releases because GitHub Releases ship static archives for macOS/Linux whereas `Highs.Native` provides official, self-contained MIT shared libraries with only standard OS runtime dependencies.
+- **Pinned HiGHS version**: `1.16.1` (commit `ae2dc9ee986af5687dc9c0bf2759f3d5e8b558da`, MIT license)
+- **Official binary distribution**: NuGet [`Highs.Native` `1.16.1`](https://api.nuget.org/v3-flatcontainer/highs.native/1.16.1/highs.native.1.16.1.nupkg) (archive SHA-256: `e3195f3930d61319747d749365624fa29e93c08bcd3e672cff823de7569401a5`), chosen over `ERGO-Code/HiGHS` GitHub Releases because GitHub Releases ship static archives for macOS/Linux whereas `Highs.Native` provides official, self-contained MIT shared libraries with only standard OS runtime dependencies.
 - **Verified C `HighsInt` width**: `4` bytes (`int32`), enforced at load time via `Highs_getSizeofHighsInt`.
 
 Only platforms verified with real native integration and `-race` tests are enabled in [`internal/abi/platform_accepted.go`](internal/abi/platform_accepted.go). Unaccepted platforms fail closed with `highs.ErrUnsupportedPlatform`.
 
 | Target (`GOOS/GOARCH`) | Acceptance Status | Archive Entry (`.nupkg`) | Verified Shared Library SHA-256 |
 | :--- | :--- | :--- | :--- |
-| `darwin/arm64` | **Accepted & Verified** (native + `-race`) | `runtimes/osx-arm64/native/highs.dylib` | `6df2c529ec865c12912bc25d0517bbb329acd4d10d7348e2963855642362dc8c` |
-| `darwin/amd64` | Manifest-pinned (pending native verification) | `runtimes/osx-x64/native/highs.dylib` | `d1467df3066d62512967bb93f4acb82d3619abca75d2c3a82d5d1bd0728cce5d` |
-| `linux/amd64` | **Accepted & Verified** (native + `-race`) | `runtimes/linux-x64/native/highs.so` | `c36f5d1c44f2a1c2c6e910132ad284086e5e123b00fb77b0cc8ed2ae09c17877` |
-| `linux/arm64` | **Accepted & Verified** (native + `-race`) | `runtimes/linux-arm64/native/highs.so` | `83d1ebd43a1ee107549af061aba716bc9ab554ab4e4bcf211a5bd993019324b0` |
-| `windows/amd64` | **Accepted & Verified** (native + `-race`) | `runtimes/win-x64/native/highs.dll` | `d09f3928e1809d3506e9047762afe37f1b386bfea32172730b14bca90ec7613d` |
-| `windows/arm64` | Manifest-pinned (pending native verification) | `runtimes/win-arm64/native/highs.dll` | `eddd49ceeff11ff8ed2322bfb66d74c62dae9e5b2a097a3e0067e49bc21bbec9` |
+| `darwin/arm64` | **Accepted & Verified** (native + `-race`) | `runtimes/osx-arm64/native/highs.dylib` | `87aab0a5fcd5942179351d4121b7a5f92c3f8c3481859554d4a9208f78ae29cf` |
+| `darwin/amd64` | Manifest-pinned (pending native verification) | `runtimes/osx-x64/native/highs.dylib` | `4457813d7697ac6a9082c7bc00ba0cc869ee63e80a4cc66c36f77e545016794b` |
+| `linux/amd64` | **Accepted & Verified** (native + `-race`) | `runtimes/linux-x64/native/highs.so` | `8c87c005d4ec6fd47c29c7d38cb6d8d653922136b75d0d9ceadb0dd7bcc4a186` |
+| `linux/arm64` | **Accepted & Verified** (native + `-race`) | `runtimes/linux-arm64/native/highs.so` | `23ffe7606aee851981a050509503c96d3f20cdc53556890be405f5a0d6ec0db3` |
+| `windows/amd64` | **Accepted & Verified** (native + `-race`) | `runtimes/win-x64/native/highs.dll` | `37877d8520e339fd3434d9cb6245b4355a0f9d50a6076debf9055845ae0a6872` |
+| `windows/arm64` | Manifest-pinned (pending native verification) | `runtimes/win-arm64/native/highs.dll` | `d3ddd608dabb22687b87c9138854b71fcb8b352f06de7590f9691e447491a059` |
 
 See **[DEVELOPMENT.md](DEVELOPMENT.md)** for instructions on running native verification and promoting additional platforms.
 

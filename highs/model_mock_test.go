@@ -119,13 +119,15 @@ type fakeBackend struct {
 	api                    *abi.API
 	resetSchedulerCalls    int
 	resetSchedulerBlocking abi.HighsInt
+	schedulerNumThreads    abi.HighsInt
 }
 
 func newFakeBackend() *fakeBackend {
 	b := &fakeBackend{
-		models:     make(map[uintptr]*fakeModelState),
-		verBuf:     append([]byte(abi.PinnedVersion), 0),
-		gitHashBuf: append([]byte("f3f113d23"), 0),
+		models:              make(map[uintptr]*fakeModelState),
+		verBuf:              append([]byte(abi.PinnedVersion), 0),
+		gitHashBuf:          append([]byte("ae2dc9ee9"), 0),
+		schedulerNumThreads: 1,
 	}
 	get := func(h uintptr) *fakeModelState {
 		b.mu.Lock()
@@ -207,6 +209,12 @@ func newFakeBackend() *fakeBackend {
 			defer b.mu.Unlock()
 			b.resetSchedulerCalls++
 			b.resetSchedulerBlocking = blocking
+			b.schedulerNumThreads = 0
+		},
+		GetThreadSchedulerNumThreads: func() abi.HighsInt {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			return b.schedulerNumThreads
 		},
 		AddCol: func(h uintptr, cost, lower, upper float64, numNewNz abi.HighsInt, index *abi.HighsInt, value *float64) abi.HighsInt {
 			st := get(h)
@@ -1967,11 +1975,17 @@ func TestModelMockBatchModifyDeleteAndMemory(t *testing.T) {
 	if st.releaseMemoryCount != 1 {
 		t.Fatalf("releaseMemoryCount = %d, want 1", st.releaseMemoryCount)
 	}
+	if n, err := lib.ThreadSchedulerNumThreads(); err != nil || n != 1 {
+		t.Fatalf("ThreadSchedulerNumThreads before reset = (%d, %v), want (1, nil)", n, err)
+	}
 	if err := lib.ResetThreadScheduler(true); err != nil {
 		t.Fatalf("ResetThreadScheduler: %v", err)
 	}
 	if b.resetSchedulerCalls != 1 || b.resetSchedulerBlocking != 1 {
 		t.Fatalf("resetScheduler = (%d, %d), want (1, 1)", b.resetSchedulerCalls, b.resetSchedulerBlocking)
+	}
+	if n, err := lib.ThreadSchedulerNumThreads(); err != nil || n != 0 {
+		t.Fatalf("ThreadSchedulerNumThreads after reset = (%d, %v), want (0, nil)", n, err)
 	}
 }
 
@@ -2166,8 +2180,8 @@ func (o mockDiagOracle) Product(x []float64) ([]float64, error) {
 func TestModelMockP2AdvancedOptionsOracleAndLinExpr(t *testing.T) {
 	b := newFakeBackend()
 	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
-	if lib.GitHash() != "f3f113d23" {
-		t.Fatalf("GitHash = %q, want f3f113d23", lib.GitHash())
+	if lib.GitHash() != "ae2dc9ee9" {
+		t.Fatalf("GitHash = %q, want ae2dc9ee9", lib.GitHash())
 	}
 
 	m, err := lib.NewModel()
@@ -2400,4 +2414,13 @@ func TestModelMockP3Utilities(t *testing.T) {
 	if err := m.SetOptionValue("threads", "notanint"); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("SetOptionValue(bad int) = %v, want ErrInvalidInput", err)
 	}
+
+	// CallbackPdlpInterrupt enum & registration.
+	if CallbackPdlpInterrupt.String() != "PdlpInterrupt" {
+		t.Fatalf("CallbackPdlpInterrupt.String() = %q", CallbackPdlpInterrupt.String())
+	}
+	if err := m.SetCallback(func(CallbackEvent, *CallbackAction) {}, CallbackPdlpInterrupt); err != nil {
+		t.Fatalf("SetCallback(CallbackPdlpInterrupt): %v", err)
+	}
+	_ = m.ClearCallback()
 }

@@ -12,14 +12,14 @@
   - Never imports `purego` or `C`.
   - Copies all solver outputs into Go-owned slices so `*Solution` is independent of `*Model` lifetime.
 
-### HiGHS v1.16.0 ABI Notes
+### HiGHS v1.16.1 ABI Notes
 
 - `HighsInt` is 32-bit (`int32`, verified at load time via `Highs_getSizeofHighsInt() == 4`).
-- `Highs_version()` returns `"1.16.0"` (without a leading `"v"`), matching `Highs_versionMajor()==1`, `Highs_versionMinor()==16`, `Highs_versionPatch()==0`.
+- `Highs_version()` returns `"1.16.1"` (without a leading `"v"`), matching `Highs_versionMajor()==1`, `Highs_versionMinor()==16`, `Highs_versionPatch()==1`.
 - Starting in HiGHS v1.16.0, `Highs_getSolution` returns `kHighsStatusError` (`-1`) when no primal solution exists (such as infeasible or unbounded models) and leaves output arrays untouched. `Model.Solve` checks both `Highs_getSolution`'s return code and `primal_solution_status` / `dual_solution_status` before exposing slices.
 - `Model.Solve` calls `Highs_zeroAllClocks` before `Highs_run` so cumulative solver clocks from previous solves do not prematurely trip `time_limit`.
-- **Two-slot process-wide callback trampolines (`internal/abi/callback_purego.go`)**: Because `purego.NewCallback` draws from a fixed process-wide table, `highsgo` allocates at most two trampolines via `sync.Once` — one shared by `Highs_setCallback` (cooperative cancellation + user callbacks) and one shared by `Highs_passHessianOracle`. Both dispatch by opaque integer tokens (`uintptr`) stored in Go-side registries, never passing raw Go pointers across FFI.
-- **Intentional omission of `Highs_getOptionName`**: Upstream HiGHS v1.16.0 allocates the returned string via `malloc()` inside `libhighs` without exporting a matching `Highs_free()`. Freeing across C runtime heaps is unsafe on Windows static-CRT `highs.dll`, so `Highs_getOptionName` is deliberately omitted while all other option introspection APIs (`NumOptions`, `OptionType`, `*OptionValues`, `ResetOptions`) are supported.
+- **Two-slot process-wide callback trampolines (`internal/abi/callback_purego.go`)**: Because `purego.NewCallback` draws from a fixed process-wide table, `highsgo` allocates at most two trampolines via `sync.Once` — one shared by `Highs_setCallback` (cooperative cancellation across Simplex/IPM/MIP/QP/PDLP + user callbacks) and one shared by `Highs_passHessianOracle`. Both dispatch by opaque integer tokens (`uintptr`) stored in Go-side registries, never passing raw Go pointers across FFI.
+- **Intentional omission of `Highs_getOptionName`**: Upstream HiGHS v1.16.1 allocates the returned string via `malloc()` inside `libhighs` without exporting a matching `Highs_free()`. Freeing across C runtime heaps is unsafe on Windows static-CRT `highs.dll`, so `Highs_getOptionName` is deliberately omitted while all other option introspection APIs (`NumOptions`, `OptionType`, `*OptionValues`, `ResetOptions`) are supported.
 
 ---
 

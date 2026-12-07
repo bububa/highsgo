@@ -54,7 +54,7 @@ func newLibraryFromAPI(api *abi.API, path string) *Library {
 	}
 }
 
-// Version returns the loaded HiGHS library version string (e.g. "1.16.0").
+// Version returns the loaded HiGHS library version string (e.g. "1.16.1").
 func (l *Library) Version() string {
 	if l == nil {
 		return ""
@@ -98,6 +98,19 @@ func (l *Library) ResetThreadScheduler(blocking bool) error {
 	}
 	l.api.ResetThreadScheduler(b)
 	return nil
+}
+
+// ThreadSchedulerNumThreads returns the number of threads configured in HiGHS's
+// thread-local scheduler for the calling OS thread, or 0 if no scheduler is
+// initialized on the calling OS thread.
+//
+// As with ResetThreadScheduler, callers relying on thread-local scheduler state
+// should pin the goroutine with runtime.LockOSThread().
+func (l *Library) ThreadSchedulerNumThreads() (int, error) {
+	if l == nil || l.api == nil {
+		return 0, fmt.Errorf("%w: nil Library", ErrInvalidInput)
+	}
+	return int(l.api.GetThreadSchedulerNumThreads()), nil
 }
 
 // NewModel creates a new isolated HiGHS optimization model.
