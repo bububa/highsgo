@@ -1,9 +1,13 @@
 package highs
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"math"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -2568,5 +2572,111 @@ func TestModelMockCutPoolAndQuadExpr(t *testing.T) {
 	}
 	if err := m.SetQuadObjective(q, SenseUnknown); !errors.Is(err, ErrInvalidInput) {
 		t.Fatalf("invalid sense err = %v, want ErrInvalidInput", err)
+	}
+}
+
+func TestModelMockBasisFileIO(t *testing.T) {
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, "/fake/libhighs.dylib")
+	m, err := lib.NewModel()
+	if err != nil {
+		t.Fatalf("NewModel: %v", err)
+	}
+	defer m.Close()
+
+	x, _ := m.AddContinuousVar(0, 10, 2)
+	y, _ := m.AddContinuousVar(0, 10, 3)
+	c0, _ := m.AddGE(4, Term{Var: x, Coeff: 1}, Term{Var: y, Coeff: 1})
+	c1, _ := m.AddGE(6, Term{Var: x, Coeff: 1}, Term{Var: y, Coeff: 2})
+	_ = m.SetVarName(x, "oats")
+	_ = m.SetVarName(y, "milk")
+	_ = m.SetConstraintName(c0, "cal")
+	_ = m.SetConstraintName(c1, "pro")
+
+	st := b.models[m.handle]
+	st.basisCol = []abi.HighsInt{abi.BasisStatusBasic, abi.BasisStatusLower}
+	st.basisRow = []abi.HighsInt{abi.BasisStatusUpper, abi.BasisStatusBasic}
+
+	// WriteBasisTo produces official HiGHS_basis_file v2 format.
+	var buf bytes.Buffer
+	if err := m.WriteBasisTo(&buf); err != nil {
+		t.Fatalf("WriteBasisTo: %v", err)
+	}
+	want := "HiGHS_basis_file v2\nValid\n# Columns 2\noats 1\nmilk 0\n# Rows 2\ncal 2\npro 1\n"
+	if buf.String() != want {
+		t.Fatalf("WriteBasisTo =\n%q\nwant:\n%q", buf.String(), want)
+	}
+
+	// ReadBasisFrom maps by name even when order in file is reversed.
+	reordered := "HiGHS_basis_file v2\nValid\n# Columns 2\nmilk 2\noats 0\n# Rows 2\npro 0\ncal 1\n"
+	if err := m.ReadBasisFrom(strings.NewReader(reordered)); err != nil {
+		t.Fatalf("ReadBasisFrom reordered: %v", err)
+	}
+	if st.basisCol[0] != abi.BasisStatusLower || st.basisCol[1] != abi.BasisStatusUpper ||
+		st.basisRow[0] != abi.BasisStatusBasic || st.basisRow[1] != abi.BasisStatusLower {
+		t.Fatalf("basis after reordered ReadBasisFrom = cols:%v rows:%v", st.basisCol, st.basisRow)
+	}
+
+	// WriteBasis / ReadBasis round-trip on disk.
+	basPath := filepath.Join(t.TempDir(), "test.bas")
+	if err := m.WriteBasis(basPath); err != nil {
+		t.Fatalf("WriteBasis: %v", err)
+	}
+	st.basisCol = []abi.HighsInt{0, 0}
+	st.basisRow = []abi.HighsInt{0, 0}
+	if err := m.ReadBasis(basPath); err != nil {
+		t.Fatalf("ReadBasis: %v", err)
+	}
+	if st.basisCol[1] != abi.BasisStatusUpper || st.basisRow[0] != abi.BasisStatusBasic {
+		t.Fatalf("basis after disk round-trip = cols:%v rows:%v", st.basisCol, st.basisRow)
+	}
+
+	// Unnamed model uses C0/R0 fallback and positional reading.
+	m2, _ := lib.NewModel()
+	defer m2.Close()
+	u, _ := m2.AddContinuousVar(0, 10, 1)
+	_, _ = m2.AddLE(5, Term{Var: u, Coeff: 1})
+	st2 := b.models[m2.handle]
+	st2.basisCol = []abi.HighsInt{abi.BasisStatusBasic}
+	st2.basisRow = []abi.HighsInt{abi.BasisStatusUpper}
+	var buf2 bytes.Buffer
+	if err := m2.WriteBasisTo(&buf2); err != nil {
+		t.Fatalf("unnamed WriteBasisTo: %v", err)
+	}
+	if !strings.Contains(buf2.String(), "C0 1\n") || !strings.Contains(buf2.String(), "R0 2\n") {
+		t.Fatalf("unexpected unnamed basis output:\n%s", buf2.String())
+	}
+	if err := m2.ReadBasisFrom(strings.NewReader(buf2.String())); err != nil {
+		t.Fatalf("unnamed ReadBasisFrom: %v", err)
+	}
+
+	// Validation & failure modes.
+	if err := m.WriteBasisTo(nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nil writer err = %v", err)
+	}
+	if err := m.ReadBasisFrom(nil); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("nil reader err = %v", err)
+	}
+	for name, bad := range map[string]string{
+		"deprecated_v1": "HiGHS_basis_file v1\nValid\n# Columns 2\n1 0\n# Rows 2\n2 1\n",
+		"none_status":   "HiGHS_basis_file v2\nNone\n",
+		"wrong_cols":    "HiGHS_basis_file v2\nValid\n# Columns 1\noats 1\n# Rows 2\ncal 2\npro 1\n",
+		"bad_status":    "HiGHS_basis_file v2\nValid\n# Columns 2\noats 9\nmilk 0\n# Rows 2\ncal 2\npro 1\n",
+		"unknown_name":  "HiGHS_basis_file v2\nValid\n# Columns 2\noats 1\nunknown 0\n# Rows 2\ncal 2\npro 1\n",
+		"dup_name":      "HiGHS_basis_file v2\nValid\n# Columns 2\noats 1\noats 0\n# Rows 2\ncal 2\npro 1\n",
+	} {
+		if err := m.ReadBasisFrom(strings.NewReader(bad)); !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("ReadBasisFrom(%s) err = %v, want ErrInvalidInput", name, err)
+		}
+	}
+
+	// WriteBasis with no valid basis must fail without creating file.
+	st.getBasisRC = abi.StatusError
+	noFile := filepath.Join(t.TempDir(), "should_not_exist.bas")
+	if err := m.WriteBasis(noFile); !errors.Is(err, ErrNativeCall) {
+		t.Fatalf("WriteBasis without valid basis err = %v, want ErrNativeCall", err)
+	}
+	if _, err := os.Stat(noFile); !os.IsNotExist(err) {
+		t.Fatalf("expected %q not to be created on GetBasis failure", noFile)
 	}
 }

@@ -2049,3 +2049,84 @@ func TestNativePDLPInterruptAndCancel(t *testing.T) {
 		}
 	})
 }
+
+func TestNativeBasisFileIOInteroperability(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	ctx := context.Background()
+
+	buildNamedLP := func() (*highs.Model, highs.Var, highs.Var) {
+		m, err := lib.NewModel(highs.WithPresolve("off"))
+		if err != nil {
+			t.Fatalf("NewModel: %v", err)
+		}
+		x, _ := m.AddContinuousVar(0, math.Inf(1), 2)
+		y, _ := m.AddContinuousVar(0, math.Inf(1), 3)
+		c0, _ := m.AddGE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+		c1, _ := m.AddGE(6, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 2})
+		_ = m.SetVarName(x, "x_var")
+		_ = m.SetVarName(y, "y_var")
+		_ = m.SetConstraintName(c0, "c_sum")
+		_ = m.SetConstraintName(c1, "c_weighted")
+		return m, x, y
+	}
+
+	dir := t.TempDir()
+
+	// 1. Go WriteBasis -> HiGHS native read_basis_file interoperability.
+	m1, x1, y1 := buildNamedLP()
+	defer m1.Close()
+	sol1, err := m1.Solve(ctx)
+	if err != nil || !sol1.IsOptimal() || !sol1.Info.BasisValid {
+		t.Fatalf("m1 Solve = (%+v, %v)", sol1, err)
+	}
+	assertNear(t, "m1 obj", sol1.Objective, 10.0, 1e-6)
+	_, _ = x1, y1
+
+	goBasPath := filepath.Join(dir, "from_go.bas")
+	if err := m1.WriteBasis(goBasPath); err != nil {
+		t.Fatalf("m1.WriteBasis: %v", err)
+	}
+
+	m2, x2, y2 := buildNamedLP()
+	defer m2.Close()
+	if err := m2.SetOptionString("read_basis_file", goBasPath); err != nil {
+		t.Fatalf("m2 SetOptionString(read_basis_file): %v", err)
+	}
+	sol2, err := m2.Solve(ctx)
+	if err != nil || !sol2.IsOptimal() {
+		t.Fatalf("m2 Solve with Go-written basis = (%+v, %v)", sol2, err)
+	}
+	assertNear(t, "m2 obj", sol2.Objective, 10.0, 1e-6)
+	assertNear(t, "m2 x", sol2.Value(x2), 2.0, 1e-6)
+	assertNear(t, "m2 y", sol2.Value(y2), 2.0, 1e-6)
+	if sol2.Info.SimplexIterations != 0 {
+		t.Fatalf("expected 0 simplex iterations warm-starting via HiGHS read_basis_file, got %d", sol2.Info.SimplexIterations)
+	}
+
+	// 2. HiGHS native write_basis_file -> Go ReadBasis interoperability.
+	hiBasPath := filepath.Join(dir, "from_highs.bas")
+	m3, _, _ := buildNamedLP()
+	defer m3.Close()
+	if err := m3.SetOptionString("write_basis_file", hiBasPath); err != nil {
+		t.Fatalf("m3 SetOptionString(write_basis_file): %v", err)
+	}
+	if sol3, err := m3.Solve(ctx); err != nil || !sol3.IsOptimal() {
+		t.Fatalf("m3 Solve(write_basis_file) = (%+v, %v)", sol3, err)
+	}
+
+	m4, x4, y4 := buildNamedLP()
+	defer m4.Close()
+	if err := m4.ReadBasis(hiBasPath); err != nil {
+		t.Fatalf("m4.ReadBasis(HiGHS-written .bas): %v", err)
+	}
+	sol4, err := m4.Solve(ctx)
+	if err != nil || !sol4.IsOptimal() {
+		t.Fatalf("m4 Solve after Go ReadBasis = (%+v, %v)", sol4, err)
+	}
+	assertNear(t, "m4 obj", sol4.Objective, 10.0, 1e-6)
+	assertNear(t, "m4 x", sol4.Value(x4), 2.0, 1e-6)
+	assertNear(t, "m4 y", sol4.Value(y4), 2.0, 1e-6)
+	if sol4.Info.SimplexIterations != 0 {
+		t.Fatalf("expected 0 simplex iterations warm-starting via Go ReadBasis, got %d", sol4.Info.SimplexIterations)
+	}
+}

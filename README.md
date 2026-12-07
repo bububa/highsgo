@@ -80,7 +80,7 @@ func main() {
 | Convex QP | Supported | `PassHessian`, `PassModel` |
 | Batch sparse model loading (CSC/CSR) | Supported | `PassModel` |
 | Incremental & bulk model edits | Supported | `AddVars`, `AddConstraints`, `SetVarsCost/Bounds/Type`, `ClearIntegrality`, `DeleteVars/Constraints*` |
-| Warm start & LP basis | Supported | `SetSolution`, `SetSparseSolution`, `Basis`, `SetBasis`, `SetLogicalBasis` |
+| Warm start & LP basis (memory + HiGHS v2 `.bas` files) | Supported | `SetSolution`, `SetSparseSolution`, `Basis`, `SetBasis`, `SetLogicalBasis`, `WriteBasis*`, `ReadBasis*` |
 | Model / solution / options file I/O & naming | Supported | `ReadModel`, `WriteModel`, `WritePresolvedModel`, `WriteSolution*`, `Read/WriteOptions*`, `Set*Name` / `*ByName` |
 | Long-running memory reclamation | Supported | `Model.ReleaseMemory`, `Library.ResetThreadScheduler`, `Library.ThreadSchedulerNumThreads` (requires `runtime.LockOSThread`) |
 | Infeasibility diagnostics & relaxation | Supported | `Model.IIS`, `Model.IISLP`, `WithIISStrategy`, `Model.FeasibilityRelaxation` |

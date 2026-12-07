@@ -250,6 +250,10 @@ if sol.Info.BasisValid {
 	_ = m.SetBasis(basis)
 	sol2, err := m.Solve(ctx)
 	_ = sol2
+
+	// Persist or reload official HiGHS v2 .bas files (interoperable with HiGHS CLI/C++/highspy):
+	_ = m.WriteBasis("warmstart.bas")
+	_ = m.ReadBasis("warmstart.bas") // also supports WriteBasisTo(io.Writer) / ReadBasisFrom(io.Reader)
 }
 ```
 

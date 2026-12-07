@@ -1,9 +1,14 @@
 package highs
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"runtime"
+	"strconv"
+	"strings"
 
 	"github.com/bububa/highsgo/internal/abi"
 )
@@ -233,4 +238,378 @@ func (m *Model) SetLogicalBasis() error {
 		return fmt.Errorf("%w: Highs_setLogicalBasis failed", ErrNativeCall)
 	}
 	return nil
+}
+
+const (
+	highsBasisFileMagic   = "HiGHS_basis_file"
+	highsBasisFileVersion = "v2"
+)
+
+type basisFileSnapshot struct {
+	colNames  []string
+	colStatus []abi.HighsInt
+	rowNames  []string
+	rowStatus []abi.HighsInt
+}
+
+type parsedBasisEntry struct {
+	name   string
+	status abi.HighsInt
+}
+
+type parsedBasisFile struct {
+	cols []parsedBasisEntry
+	rows []parsedBasisEntry
+}
+
+// WriteBasis writes the current simplex basis to path in the official HiGHS v2
+// basis file format (interoperable with HiGHS CLI/C++/highspy readBasis and
+// the read_basis_file option).
+//
+// Returns an error wrapping ErrNativeCall if no valid basis exists, without
+// creating or truncating path.
+func (m *Model) WriteBasis(path string) error {
+	if _, err := validateNonEmptyCString(path, "basis path"); err != nil {
+		return err
+	}
+	snap, err := m.snapshotBasisWithNames()
+	if err != nil {
+		return err
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("highs: create basis file %q: %w", path, err)
+	}
+	writeErr := writeBasisSnapshot(f, snap)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return fmt.Errorf("highs: close basis file %q: %w", path, closeErr)
+	}
+	return nil
+}
+
+// WriteBasisTo writes the current simplex basis to w in the official HiGHS v2
+// basis file format.
+func (m *Model) WriteBasisTo(w io.Writer) error {
+	if w == nil {
+		return fmt.Errorf("%w: nil writer", ErrInvalidInput)
+	}
+	snap, err := m.snapshotBasisWithNames()
+	if err != nil {
+		return err
+	}
+	return writeBasisSnapshot(w, snap)
+}
+
+func (m *Model) snapshotBasisWithNames() (*basisFileSnapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+
+	numCol := int(m.api.GetNumCol(m.handle))
+	numRow := int(m.api.GetNumRow(m.handle))
+
+	colBuf := make([]abi.HighsInt, numCol)
+	rowBuf := make([]abi.HighsInt, numRow)
+	rc := m.api.GetBasis(m.handle, int32SlicePtr(colBuf), int32SlicePtr(rowBuf))
+	runtime.KeepAlive(colBuf)
+	runtime.KeepAlive(rowBuf)
+	if rc == abi.StatusError {
+		return nil, fmt.Errorf("%w: Highs_getBasis failed (no valid basis available)", ErrNativeCall)
+	}
+
+	colNames := make([]string, numCol)
+	nameBuf := make([]byte, abi.MaxStringLength)
+	for i := 0; i < numCol; i++ {
+		var name string
+		if m.api.GetColName != nil && m.api.GetColName(m.handle, abi.HighsInt(i), &nameBuf[0]) != abi.StatusError {
+			name = normalizeBasisTokenName(abi.GoStringFromBuffer(nameBuf))
+		}
+		if name == "" {
+			name = fmt.Sprintf("C%d", i)
+		}
+		colNames[i] = name
+	}
+
+	rowNames := make([]string, numRow)
+	for i := 0; i < numRow; i++ {
+		var name string
+		if m.api.GetRowName != nil && m.api.GetRowName(m.handle, abi.HighsInt(i), &nameBuf[0]) != abi.StatusError {
+			name = normalizeBasisTokenName(abi.GoStringFromBuffer(nameBuf))
+		}
+		if name == "" {
+			name = fmt.Sprintf("R%d", i)
+		}
+		rowNames[i] = name
+	}
+	runtime.KeepAlive(nameBuf)
+
+	return &basisFileSnapshot{
+		colNames:  colNames,
+		colStatus: colBuf,
+		rowNames:  rowNames,
+		rowStatus: rowBuf,
+	}, nil
+}
+
+func normalizeBasisTokenName(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	return strings.Map(func(r rune) rune {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return '_'
+		}
+		return r
+	}, s)
+}
+
+func writeBasisSnapshot(w io.Writer, snap *basisFileSnapshot) error {
+	bw := bufio.NewWriter(w)
+	if _, err := fmt.Fprintf(bw, "%s %s\nValid\n# Columns %d\n", highsBasisFileMagic, highsBasisFileVersion, len(snap.colStatus)); err != nil {
+		return fmt.Errorf("highs: write basis header: %w", err)
+	}
+	for i, st := range snap.colStatus {
+		if _, err := fmt.Fprintf(bw, "%s %d\n", snap.colNames[i], st); err != nil {
+			return fmt.Errorf("highs: write basis column %d: %w", i, err)
+		}
+	}
+	if _, err := fmt.Fprintf(bw, "# Rows %d\n", len(snap.rowStatus)); err != nil {
+		return fmt.Errorf("highs: write basis rows header: %w", err)
+	}
+	for i, st := range snap.rowStatus {
+		if _, err := fmt.Fprintf(bw, "%s %d\n", snap.rowNames[i], st); err != nil {
+			return fmt.Errorf("highs: write basis row %d: %w", i, err)
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		return fmt.Errorf("highs: flush basis writer: %w", err)
+	}
+	return nil
+}
+
+// ReadBasis reads an official HiGHS v2 basis file from path and installs it
+// into the model to warm-start subsequent LP solves.
+//
+// When all variables (or constraints) in the model have unique names, entries
+// are matched by name (matching HiGHS C++ readBasis semantics). Otherwise
+// entries are applied in positional order.
+func (m *Model) ReadBasis(path string) error {
+	if _, err := validateNonEmptyCString(path, "basis path"); err != nil {
+		return err
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return fmt.Errorf("highs: open basis file %q: %w", path, err)
+	}
+	defer f.Close()
+	return m.ReadBasisFrom(f)
+}
+
+// ReadBasisFrom reads an official HiGHS v2 basis stream from r and installs it
+// into the model.
+func (m *Model) ReadBasisFrom(r io.Reader) error {
+	if r == nil {
+		return fmt.Errorf("%w: nil reader", ErrInvalidInput)
+	}
+	parsed, err := parseBasisFileV2(r)
+	if err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+
+	numCol := int(m.api.GetNumCol(m.handle))
+	numRow := int(m.api.GetNumRow(m.handle))
+	if len(parsed.cols) != numCol {
+		return fmt.Errorf("%w: basis file has %d columns, model has %d", ErrInvalidInput, len(parsed.cols), numCol)
+	}
+	if len(parsed.rows) != numRow {
+		return fmt.Errorf("%w: basis file has %d rows, model has %d", ErrInvalidInput, len(parsed.rows), numRow)
+	}
+
+	colBuf, err := m.mapBasisEntriesLocked(parsed.cols, numCol, "column", m.api.GetColName)
+	if err != nil {
+		return err
+	}
+	rowBuf, err := m.mapBasisEntriesLocked(parsed.rows, numRow, "row", m.api.GetRowName)
+	if err != nil {
+		return err
+	}
+
+	rc := m.api.SetBasis(m.handle, int32SlicePtr(colBuf), int32SlicePtr(rowBuf))
+	runtime.KeepAlive(colBuf)
+	runtime.KeepAlive(rowBuf)
+	if rc == abi.StatusError {
+		return fmt.Errorf("%w: Highs_setBasis failed", ErrNativeCall)
+	}
+	return nil
+}
+
+func parseBasisFileV2(r io.Reader) (*parsedBasisFile, error) {
+	sc := bufio.NewScanner(r)
+	sc.Split(bufio.ScanWords)
+	sc.Buffer(make([]byte, 64*1024), 1024*1024)
+
+	next := func(what string) (string, error) {
+		if !sc.Scan() {
+			if err := sc.Err(); err != nil {
+				return "", fmt.Errorf("highs: read basis %s: %w", what, err)
+			}
+			return "", fmt.Errorf("%w: unexpected EOF reading basis %s", ErrInvalidInput, what)
+		}
+		return sc.Text(), nil
+	}
+
+	magic, err := next("header magic")
+	if err != nil {
+		return nil, err
+	}
+	if magic != highsBasisFileMagic {
+		return nil, fmt.Errorf("%w: invalid basis file header %q (want %q)", ErrInvalidInput, magic, highsBasisFileMagic)
+	}
+	ver, err := next("version")
+	if err != nil {
+		return nil, err
+	}
+	if ver != highsBasisFileVersion {
+		return nil, fmt.Errorf("%w: unsupported basis file version %q (only %q is supported)", ErrInvalidInput, ver, highsBasisFileVersion)
+	}
+
+	validity, err := next("validity")
+	if err != nil {
+		return nil, err
+	}
+	if validity == "None" {
+		return nil, fmt.Errorf("%w: basis file has status None (no valid basis)", ErrInvalidInput)
+	}
+	if validity != "Valid" {
+		return nil, fmt.Errorf("%w: unexpected basis validity %q (want Valid)", ErrInvalidInput, validity)
+	}
+
+	parseSection := func(wantLabel string) ([]parsedBasisEntry, error) {
+		hash, err := next(wantLabel + " section marker")
+		if err != nil {
+			return nil, err
+		}
+		if hash != "#" {
+			return nil, fmt.Errorf("%w: expected '#' before %s section, got %q", ErrInvalidInput, wantLabel, hash)
+		}
+		label, err := next(wantLabel + " section label")
+		if err != nil {
+			return nil, err
+		}
+		if label != wantLabel {
+			return nil, fmt.Errorf("%w: expected %q section, got %q", ErrInvalidInput, wantLabel, label)
+		}
+		countStr, err := next(wantLabel + " count")
+		if err != nil {
+			return nil, err
+		}
+		count, err := strconv.Atoi(countStr)
+		if err != nil || count < 0 {
+			return nil, fmt.Errorf("%w: invalid %s count %q", ErrInvalidInput, wantLabel, countStr)
+		}
+
+		entries := make([]parsedBasisEntry, count)
+		for i := 0; i < count; i++ {
+			name, err := next(fmt.Sprintf("%s[%d] name", wantLabel, i))
+			if err != nil {
+				return nil, err
+			}
+			stStr, err := next(fmt.Sprintf("%s[%d] status", wantLabel, i))
+			if err != nil {
+				return nil, err
+			}
+			stInt, err := strconv.Atoi(stStr)
+			if err != nil || stInt < int(abi.BasisStatusLower) || stInt > int(abi.BasisStatusNonbasic) {
+				return nil, fmt.Errorf("%w: invalid basis status %q for %s %q", ErrInvalidInput, stStr, wantLabel, name)
+			}
+			entries[i] = parsedBasisEntry{
+				name:   name,
+				status: abi.HighsInt(stInt),
+			}
+		}
+		return entries, nil
+	}
+
+	cols, err := parseSection("Columns")
+	if err != nil {
+		return nil, err
+	}
+	rows, err := parseSection("Rows")
+	if err != nil {
+		return nil, err
+	}
+
+	return &parsedBasisFile{cols: cols, rows: rows}, nil
+}
+
+func (m *Model) mapBasisEntriesLocked(
+	entries []parsedBasisEntry,
+	count int,
+	kind string,
+	getName func(uintptr, abi.HighsInt, *byte) abi.HighsInt,
+) ([]abi.HighsInt, error) {
+	if count == 0 {
+		return nil, nil
+	}
+
+	// Build a name -> index map if the model has unique non-empty names for all
+	// entries of this dimension (matching HiGHS's have_col_names / have_row_names).
+	var nameToIdx map[string]int
+	hasAllNames := getName != nil
+	if hasAllNames {
+		nameToIdx = make(map[string]int, count)
+		buf := make([]byte, abi.MaxStringLength)
+		for i := 0; i < count; i++ {
+			if getName(m.handle, abi.HighsInt(i), &buf[0]) == abi.StatusError {
+				hasAllNames = false
+				break
+			}
+			name := normalizeBasisTokenName(abi.GoStringFromBuffer(buf))
+			if name == "" {
+				hasAllNames = false
+				break
+			}
+			if _, dup := nameToIdx[name]; dup {
+				hasAllNames = false
+				break
+			}
+			nameToIdx[name] = i
+		}
+		runtime.KeepAlive(buf)
+	}
+
+	out := make([]abi.HighsInt, count)
+	if !hasAllNames {
+		for i, e := range entries {
+			out[i] = e.status
+		}
+		return out, nil
+	}
+
+	seen := make([]bool, count)
+	for _, e := range entries {
+		idx, ok := nameToIdx[e.name]
+		if !ok {
+			return nil, fmt.Errorf("%w: basis file %s name %q not found in model", ErrInvalidInput, kind, e.name)
+		}
+		if seen[idx] {
+			return nil, fmt.Errorf("%w: duplicate %s name %q in basis file", ErrInvalidInput, kind, e.name)
+		}
+		seen[idx] = true
+		out[idx] = e.status
+	}
+	return out, nil
 }
