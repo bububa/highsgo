@@ -1948,3 +1948,104 @@ func TestNativeHiPOExtras(t *testing.T) {
 	assertNear(t, "HiPO QP u", solQP.Value(u), 1.5, 1e-4)
 	assertNear(t, "HiPO QP v", solQP.Value(v), 2.5, 1e-4)
 }
+
+func buildMediumPDLPModel(t *testing.T, lib *highs.Library) *highs.Model {
+	t.Helper()
+	m, err := lib.NewModel(
+		highs.WithSolver("hipdlp"),
+		highs.WithPresolve("off"),
+		highs.WithRandomSeed(1),
+	)
+	if err != nil {
+		t.Fatalf("NewModel(hipdlp): %v", err)
+	}
+
+	// Deterministic medium-size LP (120 vars, 60 coupled constraints) that requires
+	// many PDLP iterations so both callback and context interrupts fire reliably.
+	const numVars = 120
+	const numRows = 60
+	vars := make([]highs.Var, numVars)
+	for j := 0; j < numVars; j++ {
+		cost := float64(1 + (j*7)%19)
+		v, err := m.AddContinuousVar(0, 10, cost)
+		if err != nil {
+			t.Fatalf("AddContinuousVar(%d): %v", j, err)
+		}
+		vars[j] = v
+	}
+	for i := 0; i < numRows; i++ {
+		expr := highs.NewExpr()
+		for k := 0; k < 12; k++ {
+			j := (i*7 + k*11) % numVars
+			coeff := float64(1 + ((i+1)*(k+3))%13)
+			expr.Add(coeff, vars[j])
+		}
+		if _, err := m.AddExprGE(expr, float64(40+(i*5)%30)); err != nil {
+			t.Fatalf("AddExprGE(%d): %v", i, err)
+		}
+	}
+	return m
+}
+
+func TestNativePDLPInterruptAndCancel(t *testing.T) {
+	lib := loadNativeLibrary(t)
+
+	t.Run("UserCallbackInterrupt", func(t *testing.T) {
+		m := buildMediumPDLPModel(t, lib)
+		defer m.Close()
+
+		var fired bool
+		var lastIter int
+		if err := m.SetCallback(func(ev highs.CallbackEvent, act *highs.CallbackAction) {
+			if ev.Type == highs.CallbackPdlpInterrupt {
+				fired = true
+				lastIter = ev.PDLPIterations
+				if ev.PDLPIterations >= 1 {
+					act.Interrupt()
+				}
+			}
+		}, highs.CallbackPdlpInterrupt); err != nil {
+			t.Fatalf("SetCallback(CallbackPdlpInterrupt): %v", err)
+		}
+
+		sol, err := m.Solve(context.Background())
+		if err != nil {
+			t.Fatalf("Solve(hipdlp callback interrupt): %v", err)
+		}
+		if !fired {
+			t.Fatal("expected CallbackPdlpInterrupt to fire during HiPDLP solve")
+		}
+		if sol.Status != highs.ModelStatusInterrupt && sol.Status != highs.ModelStatusHighsInterrupt {
+			t.Fatalf("Status = %v, want Interrupt (lastIter=%d)", sol.Status, lastIter)
+		}
+		t.Logf("HiPDLP interrupted via CallbackPdlpInterrupt at iter=%d status=%s", lastIter, sol.Status)
+	})
+
+	t.Run("ContextCancel", func(t *testing.T) {
+		m := buildMediumPDLPModel(t, lib)
+		defer m.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		// Trigger ctx cancellation inside the first PDLP callback (without calling
+		// action.Interrupt), verifying our watcher goroutine + interruptCallbackTypes
+		// interrupt HiPDLP automatically on subsequent iterations.
+		var cancelOnce sync.Once
+		if err := m.SetCallback(func(ev highs.CallbackEvent, _ *highs.CallbackAction) {
+			if ev.Type == highs.CallbackPdlpInterrupt && ev.PDLPIterations >= 1 {
+				cancelOnce.Do(cancel)
+			}
+		}, highs.CallbackPdlpInterrupt); err != nil {
+			t.Fatalf("SetCallback: %v", err)
+		}
+
+		sol, err := m.Solve(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Solve(canceled ctx on hipdlp) err = %v (status=%v), want context.Canceled", err, sol.Status)
+		}
+		if sol.Status != highs.ModelStatusInterrupt && sol.Status != highs.ModelStatusHighsInterrupt {
+			t.Fatalf("Status = %v, want Interrupt", sol.Status)
+		}
+	})
+}
