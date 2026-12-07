@@ -27,13 +27,17 @@ var autoLoadDownloadMu sync.Mutex
 type AutoLoadOption func(*autoLoadConfig)
 
 type autoLoadConfig struct {
-	httpClient        *http.Client
-	downloadBaseURL   string
-	searchPaths       []string
-	skipSystemPaths   bool
-	disableDownload   bool
-	hasExpectedSHA256 bool
-	expectedSHA256Raw string
+	httpClient              *http.Client
+	downloadBaseURL         string
+	extrasDownloadBaseURL   string
+	searchPaths             []string
+	skipSystemPaths         bool
+	disableDownload         bool
+	hasExpectedSHA256       bool
+	expectedSHA256Raw       string
+	hasExtrasExpectedSHA256 bool
+	extrasExpectedSHA256Raw string
+	enableHiPOExtras        bool
 }
 
 // WithHTTPClient configures the HTTP client used when downloading the pinned
@@ -86,14 +90,47 @@ func WithExpectedSHA256(hexDigest string) AutoLoadOption {
 	}
 }
 
+// WithHiPOExtras opts in to discovering or downloading and initializing the
+// official Highs.Native.Extras plugin (enabling the HiPO interior-point solver)
+// immediately after AutoLoad loads libhighs.
+//
+// HiPO extras are strictly opt-in (disabled by default) because the upstream
+// Highs.Native.Extras package includes third-party dependencies licensed under
+// Apache-2.0 AND BSD-3-Clause (unlike MIT-licensed Highs.Native).
+func WithHiPOExtras(enable bool) AutoLoadOption {
+	return func(cfg *autoLoadConfig) {
+		cfg.enableHiPOExtras = enable
+	}
+}
+
+// WithExtrasDownloadBaseURL overrides the base URL used to download the pinned
+// NuGet Highs.Native.Extras archive (for mirrors or tests).
+func WithExtrasDownloadBaseURL(baseURL string) AutoLoadOption {
+	return func(cfg *autoLoadConfig) {
+		cfg.extrasDownloadBaseURL = baseURL
+	}
+}
+
+// WithExtrasExpectedSHA256 overrides the expected SHA-256 digest of the
+// libhighs_extras shared library. Verification cannot be disabled; an empty or
+// invalid hex digest returns ErrChecksumMismatch.
+func WithExtrasExpectedSHA256(hexDigest string) AutoLoadOption {
+	return func(cfg *autoLoadConfig) {
+		cfg.hasExtrasExpectedSHA256 = true
+		cfg.extrasExpectedSHA256Raw = hexDigest
+	}
+}
+
 type autoLoadDeps struct {
-	artifact func() (abi.Artifact, error)
-	load     func(path, wantSHA256 string) (*Library, error)
+	artifact       func() (abi.Artifact, error)
+	extrasArtifact func() (abi.Artifact, error)
+	load           func(path, wantSHA256 string) (*Library, error)
 }
 
 var defaultAutoLoadDeps = autoLoadDeps{
-	artifact: abi.CurrentArtifact,
-	load:     Load,
+	artifact:       abi.CurrentArtifact,
+	extrasArtifact: abi.CurrentExtrasArtifact,
+	load:           Load,
 }
 
 // AutoLoad locates a SHA-256-verified libhighs shared library on disk or, if
@@ -167,6 +204,9 @@ func autoLoadWithDeps(ctx context.Context, downloadPath string, deps autoLoadDep
 		}
 		lib, rejectErr, ok := tryCandidate(cand, wantSHA, seen, deps.load)
 		if ok {
+			if err := maybeInitExtrasAfterAutoLoad(ctx, lib, downloadPath, &cfg, deps); err != nil {
+				return nil, err
+			}
 			return lib, nil
 		}
 		if rejectErr != nil {
@@ -185,7 +225,34 @@ func autoLoadWithDeps(ctx context.Context, downloadPath string, deps autoLoadDep
 		return nil, fmt.Errorf("%w: cannot determine cache directory for download", ErrLibraryNotFound)
 	}
 
-	return downloadAndLoad(ctx, versionedCacheDir, art, wantSHA, &cfg, deps.load)
+	lib, err := downloadAndLoad(ctx, versionedCacheDir, art, wantSHA, &cfg, deps.load)
+	if err != nil {
+		return nil, err
+	}
+	if err := maybeInitExtrasAfterAutoLoad(ctx, lib, downloadPath, &cfg, deps); err != nil {
+		return nil, err
+	}
+	return lib, nil
+}
+
+func maybeInitExtrasAfterAutoLoad(ctx context.Context, lib *Library, downloadPath string, cfg *autoLoadConfig, deps autoLoadDeps) error {
+	if !cfg.enableHiPOExtras {
+		return nil
+	}
+	extrasCfg := autoLoadConfig{
+		httpClient:              cfg.httpClient,
+		extrasDownloadBaseURL:   cfg.extrasDownloadBaseURL,
+		searchPaths:             cfg.searchPaths,
+		skipSystemPaths:         cfg.skipSystemPaths,
+		disableDownload:         cfg.disableDownload,
+		hasExtrasExpectedSHA256: cfg.hasExtrasExpectedSHA256,
+		extrasExpectedSHA256Raw: cfg.extrasExpectedSHA256Raw,
+	}
+	extrasArtFn := deps.extrasArtifact
+	if extrasArtFn == nil {
+		extrasArtFn = abi.CurrentExtrasArtifact
+	}
+	return lib.autoInitExtrasWithConfig(ctx, downloadPath, &extrasCfg, extrasArtFn)
 }
 
 func resolveDownloadBase(downloadPath string) (string, error) {

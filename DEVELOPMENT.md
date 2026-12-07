@@ -77,7 +77,7 @@ When upgrading the pinned HiGHS version:
 1. Download the official `Highs.Native.<ver>.nupkg` from NuGet (`https://api.nuget.org/v3-flatcontainer/highs.native/<ver>/highs.native.<ver>.nupkg`) and verify `Highs.Native.nuspec` license (`MIT`) and commit hash.
 2. Fetch `highs/interfaces/highs_c_api.h` and `highs/lp_data/HighsCallbackStruct.h` from the matching `ERGO-Code/HiGHS` git tag.
 3. Diff every constant in `internal/abi/constants.go`, every function signature in `internal/abi/api.go`, and `CallbackDataIn` layout against the new headers.
-4. Compute real SHA-256 digests of the `.nupkg` and every extracted platform shared library (`runtimes/*/native/*`), and inspect external dynamic dependencies on each platform.
-5. Update `internal/abi/manifest.go` (`PinnedVersion`, `PinnedMajor`, `PinnedMinor`, `PinnedPatch`, `PinnedCommit`, `PinnedArchiveName`, `PinnedArchiveSHA256`, and per-platform `SHA256` entries) and `README.md`.
+4. Compute real SHA-256 digests of the `.nupkg` and every extracted platform shared library (`runtimes/*/native/*`), and inspect external dynamic dependencies on each platform. Repeat for the matching `Highs.Native.Extras.<ver>.nupkg` if updated.
+5. Update `internal/abi/manifest.go` (`PinnedVersion`, `PinnedMajor`, `PinnedMinor`, `PinnedPatch`, `PinnedCommit`, `PinnedArchiveName`, `PinnedArchiveSHA256`, `PinnedExtrasArchiveName`, `PinnedExtrasArchiveSHA256`, and per-platform `SHA256` entries) and `README.md`.
 6. Reset `internal/abi/platform_accepted.go` to only platforms re-verified against the new native binaries.
 7. Run the full verification suite (`gofmt`, `CGO_ENABLED=0 go build`, `go vet`, `go test -count=1`, and native `go test -race -count=1`).

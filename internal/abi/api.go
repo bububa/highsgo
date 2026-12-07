@@ -49,6 +49,8 @@ type API struct {
 	ResetThreadScheduler func(blocking HighsInt)
 	// GetThreadSchedulerNumThreads returns the number of threads used by the calling OS thread's scheduler (0 if none).
 	GetThreadSchedulerNumThreads func() HighsInt
+	// InitializeExtras initializes optional native extras (such as HiPO) from a borrowed UTF-8 directory C string.
+	InitializeExtras func(directory *byte, searchIfEmpty HighsInt) HighsInt
 
 	// Incremental & batch model construction.
 	// All array pointers are borrowed for the duration of the call.
@@ -265,6 +267,7 @@ func (a *API) symbols() []symbolSpec {
 		{name: "Highs_releaseMemory", fptr: &a.ReleaseMemory},
 		{name: "Highs_resetThreadScheduler", fptr: &a.ResetThreadScheduler},
 		{name: "Highs_getThreadSchedulerNumThreads", fptr: &a.GetThreadSchedulerNumThreads},
+		{name: "Highs_initializeExtras", fptr: &a.InitializeExtras},
 
 		// Model construction
 		{name: "Highs_addCol", fptr: &a.AddCol},

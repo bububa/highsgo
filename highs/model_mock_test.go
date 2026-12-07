@@ -122,6 +122,9 @@ type fakeBackend struct {
 	resetSchedulerCalls    int
 	resetSchedulerBlocking abi.HighsInt
 	schedulerNumThreads    abi.HighsInt
+	initExtrasCalls        int
+	initExtrasDir          string
+	initExtrasSearch       abi.HighsInt
 }
 
 func newFakeBackend() *fakeBackend {
@@ -217,6 +220,14 @@ func newFakeBackend() *fakeBackend {
 			b.mu.Lock()
 			defer b.mu.Unlock()
 			return b.schedulerNumThreads
+		},
+		InitializeExtras: func(dir *byte, searchIfEmpty abi.HighsInt) abi.HighsInt {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			b.initExtrasCalls++
+			b.initExtrasDir = abi.GoString(dir)
+			b.initExtrasSearch = searchIfEmpty
+			return abi.StatusOK
 		},
 		AddCol: func(h uintptr, cost, lower, upper float64, numNewNz abi.HighsInt, index *abi.HighsInt, value *float64) abi.HighsInt {
 			st := get(h)

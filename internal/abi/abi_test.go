@@ -98,6 +98,25 @@ func TestManifestMetadata(t *testing.T) {
 	if got := DownloadURL("https://example.test/mirror/"); got != wantURL {
 		t.Fatalf("DownloadURL = %q, want %q", got, wantURL)
 	}
+
+	if _, err := NormalizeSHA256(PinnedExtrasArchiveSHA256); err != nil {
+		t.Fatalf("invalid PinnedExtrasArchiveSHA256: %v", err)
+	}
+	for key, art := range pinnedExtrasArtifacts {
+		if art.ArchiveEntry == "" {
+			t.Fatalf("extras artifact %s missing ArchiveEntry", key)
+		}
+		if art.LibraryFileName == "" || len(art.CandidateFileNames) == 0 {
+			t.Fatalf("extras artifact %s missing filename metadata", key)
+		}
+		if _, err := NormalizeSHA256(art.SHA256); err != nil {
+			t.Fatalf("extras artifact %s has invalid SHA256: %v", key, err)
+		}
+	}
+	wantExtrasURL := "https://example.test/extras/1.16.1/highs.native.extras.1.16.1.nupkg"
+	if got := ExtrasDownloadURL("https://example.test/extras/"); got != wantExtrasURL {
+		t.Fatalf("ExtrasDownloadURL = %q, want %q", got, wantExtrasURL)
+	}
 }
 
 func TestStringsAndUNC(t *testing.T) {

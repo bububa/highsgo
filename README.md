@@ -92,6 +92,7 @@ func main() {
 | Model / LP / presolved / fixed LP & slice readback | Supported | `Model`, `LP`, `PresolvedLP`, `FixedLP`, `VarsByRange/Set`, `ConstraintsByRange/Set`, `EnsureColwise/Rowwise` |
 | Simplex basis linear algebra | Supported | `BasicVariables`, `BasisInverseRow/Col`, `BasisSolve`, `BasisTransposeSolve`, `ReducedRow/Column` |
 | Matrix-free QP Hessian Oracle (v1.16.0) | Supported | `PassHessianOracle`, `CheckHessianOracle` |
+| HiPO interior-point solver plugin (opt-in) | Supported | `WithHiPOExtras(true)`, `Library.AutoInitExtras`, `Library.InitExtras`, `WithSolver("hipo")` |
 | Option & solver-info introspection, reset & build metadata | Supported | `NumOptions`, `OptionType`, `*OptionValues`, `SetOptionValue`, `ResetOptions`, `InfoType/Int/Int64/Float`, `Library.GitHash` |
 | Zero-dependency linear & quadratic expression builders | Supported | `NewExpr`, `LinExpr`, `AddExpr*`, `SetExprObjective`, `NewQuadExpr`, `QuadExpr`, `SetQuadObjective` |
 | Solver options (typed + generic) | Supported | `WithTimeLimit`, `WithThreads`, `WithOutputFlag`, `WithMIPRelGap`, `SetOption*` / `GetOption*` |
@@ -119,6 +120,19 @@ Only platforms verified with real native integration and `-race` tests are enabl
 | `windows/arm64` | Manifest-pinned (pending native verification) | `runtimes/win-arm64/native/highs.dll` | `d3ddd608dabb22687b87c9138854b71fcb8b352f06de7590f9691e447491a059` |
 
 See **[DEVELOPMENT.md](DEVELOPMENT.md)** for instructions on running native verification and promoting additional platforms.
+
+### Optional HiPO Interior-Point Plugin (`Highs.Native.Extras` `1.16.1`)
+
+- **Opt-in only**: Unlike MIT-licensed `Highs.Native`, the official NuGet [`Highs.Native.Extras` `1.16.1`](https://api.nuget.org/v3-flatcontainer/highs.native.extras/1.16.1/highs.native.extras.1.16.1.nupkg) package (archive SHA-256: `49cf50d96af8aa86ab6d92b121733b2e2e39f9fdad2af6954633dc4a9a532bb0`) includes third-party dependencies (AMD, METIS, OpenBLAS on Linux/Windows) licensed under **`Apache-2.0 AND BSD-3-Clause`**. Enable explicitly via `highs.WithHiPOExtras(true)` on `AutoLoad`, `lib.AutoInitExtras`, or `lib.InitExtras`.
+
+| Target (`GOOS/GOARCH`) | Archive Entry (`.nupkg`) | Verified `libhighs_extras` SHA-256 |
+| :--- | :--- | :--- |
+| `darwin/arm64` | `runtimes/osx-arm64/native/libhighs_extras.dylib` | `5a84a8ea5a29fd55bbccf27dd9b768074a9eed3451e9986ed4db846af8db11a0` |
+| `darwin/amd64` | `runtimes/osx-x64/native/libhighs_extras.dylib` | `ba7720d7faa76cb65d849e13e4c58c8df3731bfa0e6fe356e229497e760b00cd` |
+| `linux/amd64` | `runtimes/linux-x64/native/libhighs_extras.so` | `905a45ed406c4a222fefe45789aa89b030e3089920c684a6fa687db3ec766783` |
+| `linux/arm64` | `runtimes/linux-arm64/native/libhighs_extras.so` | `0f537fdd7aabd2e279b525d31d7747cf730b9512d0c6cdf7af8a74e04f5bd645` |
+| `windows/amd64` | `runtimes/win-x64/native/highs_extras.dll` | `477b7f92f3a1dddd03fbb9ea98e0a202a3f87b62fec94d74e57a0ccc1a96a66c` |
+| `windows/arm64` | `runtimes/win-arm64/native/highs_extras.dll` | `2743e2c548c63579f661bc86a4ef626f2e25a0ed3fbc8c541ad404cc0be1d113` |
 
 ---
 

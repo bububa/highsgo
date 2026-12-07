@@ -21,6 +21,11 @@ const (
 	DefaultDownloadBaseURL = "https://api.nuget.org/v3-flatcontainer/highs.native"
 	PinnedArchiveName      = "highs.native.1.16.1.nupkg"
 	PinnedArchiveSHA256    = "e3195f3930d61319747d749365624fa29e93c08bcd3e672cff823de7569401a5"
+
+	// Optional HiPO interior-point solver extras (Apache-2.0 AND BSD-3-Clause).
+	DefaultExtrasDownloadBaseURL = "https://api.nuget.org/v3-flatcontainer/highs.native.extras"
+	PinnedExtrasArchiveName      = "highs.native.extras.1.16.1.nupkg"
+	PinnedExtrasArchiveSHA256    = "49cf50d96af8aa86ab6d92b121733b2e2e39f9fdad2af6954633dc4a9a532bb0"
 )
 
 // Artifact describes a pinned prebuilt libhighs shared library for one target platform.
@@ -40,6 +45,16 @@ func DownloadURL(baseURL string) string {
 		base = DefaultDownloadBaseURL
 	}
 	return fmt.Sprintf("%s/%s/%s", base, PinnedVersion, PinnedArchiveName)
+}
+
+// ExtrasDownloadURL returns the full URL for downloading the pinned optional
+// Highs.Native.Extras NuGet archive (HiPO interior-point plugin).
+func ExtrasDownloadURL(baseURL string) string {
+	base := strings.TrimRight(baseURL, "/")
+	if base == "" {
+		base = DefaultExtrasDownloadBaseURL
+	}
+	return fmt.Sprintf("%s/%s/%s", base, PinnedVersion, PinnedExtrasArchiveName)
 }
 
 var pinnedArtifacts = map[string]Artifact{
@@ -117,6 +132,86 @@ func ArtifactForPlatform(goos, goarch string) (Artifact, error) {
 	art, ok := LookupArtifact(goos, goarch)
 	if !ok {
 		return Artifact{}, fmt.Errorf("%w: no pinned artifact for %s/%s", ErrUnsupportedPlatform, goos, goarch)
+	}
+	return art, nil
+}
+
+var pinnedExtrasArtifacts = map[string]Artifact{
+	"darwin/arm64": {
+		GOOS:               "darwin",
+		GOARCH:             "arm64",
+		ArchiveEntry:       "runtimes/osx-arm64/native/libhighs_extras.dylib",
+		LibraryFileName:    "libhighs_extras.dylib",
+		CandidateFileNames: []string{"libhighs_extras.dylib"},
+		SHA256:             "5a84a8ea5a29fd55bbccf27dd9b768074a9eed3451e9986ed4db846af8db11a0",
+	},
+	"darwin/amd64": {
+		GOOS:               "darwin",
+		GOARCH:             "amd64",
+		ArchiveEntry:       "runtimes/osx-x64/native/libhighs_extras.dylib",
+		LibraryFileName:    "libhighs_extras.dylib",
+		CandidateFileNames: []string{"libhighs_extras.dylib"},
+		SHA256:             "ba7720d7faa76cb65d849e13e4c58c8df3731bfa0e6fe356e229497e760b00cd",
+	},
+	"linux/amd64": {
+		GOOS:               "linux",
+		GOARCH:             "amd64",
+		ArchiveEntry:       "runtimes/linux-x64/native/libhighs_extras.so",
+		LibraryFileName:    "libhighs_extras.so",
+		CandidateFileNames: []string{"libhighs_extras.so"},
+		SHA256:             "905a45ed406c4a222fefe45789aa89b030e3089920c684a6fa687db3ec766783",
+	},
+	"linux/arm64": {
+		GOOS:               "linux",
+		GOARCH:             "arm64",
+		ArchiveEntry:       "runtimes/linux-arm64/native/libhighs_extras.so",
+		LibraryFileName:    "libhighs_extras.so",
+		CandidateFileNames: []string{"libhighs_extras.so"},
+		SHA256:             "0f537fdd7aabd2e279b525d31d7747cf730b9512d0c6cdf7af8a74e04f5bd645",
+	},
+	"windows/amd64": {
+		GOOS:               "windows",
+		GOARCH:             "amd64",
+		ArchiveEntry:       "runtimes/win-x64/native/highs_extras.dll",
+		LibraryFileName:    "highs_extras.dll",
+		CandidateFileNames: []string{"highs_extras.dll"},
+		SHA256:             "477b7f92f3a1dddd03fbb9ea98e0a202a3f87b62fec94d74e57a0ccc1a96a66c",
+	},
+	"windows/arm64": {
+		GOOS:               "windows",
+		GOARCH:             "arm64",
+		ArchiveEntry:       "runtimes/win-arm64/native/highs_extras.dll",
+		LibraryFileName:    "highs_extras.dll",
+		CandidateFileNames: []string{"highs_extras.dll"},
+		SHA256:             "2743e2c548c63579f661bc86a4ef626f2e25a0ed3fbc8c541ad404cc0be1d113",
+	},
+}
+
+// LookupExtrasArtifact returns the pinned HiPO extras artifact metadata for a GOOS/GOARCH pair.
+func LookupExtrasArtifact(goos, goarch string) (Artifact, bool) {
+	a, ok := pinnedExtrasArtifacts[goos+"/"+goarch]
+	if !ok {
+		return Artifact{}, false
+	}
+	a.CandidateFileNames = append([]string(nil), a.CandidateFileNames...)
+	return a, true
+}
+
+// CurrentExtrasArtifact returns the pinned HiPO extras artifact for the current
+// runtime platform if and only if the platform has passed the native acceptance gate.
+func CurrentExtrasArtifact() (Artifact, error) {
+	return ExtrasArtifactForPlatform(runtime.GOOS, runtime.GOARCH)
+}
+
+// ExtrasArtifactForPlatform returns the HiPO extras artifact for a platform
+// after enforcing the acceptance gate.
+func ExtrasArtifactForPlatform(goos, goarch string) (Artifact, error) {
+	if !IsPlatformAccepted(goos, goarch) {
+		return Artifact{}, fmt.Errorf("%w: %s/%s has not passed native acceptance", ErrUnsupportedPlatform, goos, goarch)
+	}
+	art, ok := LookupExtrasArtifact(goos, goarch)
+	if !ok {
+		return Artifact{}, fmt.Errorf("%w: no pinned extras artifact for %s/%s", ErrUnsupportedPlatform, goos, goarch)
 	}
 	return art, nil
 }

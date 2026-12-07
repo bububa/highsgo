@@ -335,3 +335,132 @@ func TestAutoLoadMockHTTPChecksumMismatchCleansUp(t *testing.T) {
 		t.Fatalf("expected versioned cache dir to be clean after failed checksum, found %d entries", len(entries))
 	}
 }
+
+func TestInitExtrasAndAutoInitExtrasMock(t *testing.T) {
+	extrasName := expectedExtrasFileName()
+	if extrasName == "" {
+		t.Skipf("unsupported OS %s for extras test", runtime.GOOS)
+	}
+
+	b := newFakeBackend()
+	lib := newLibraryFromAPI(b.api, filepath.Join(t.TempDir(), "libhighs.bin"))
+
+	// 1. InitExtras validation: relative path, bad basename, wrong checksum, valid verified file.
+	dir := t.TempDir()
+	badNamePath := filepath.Join(dir, "wrong_name.dylib")
+	payload := []byte("fake-highs-extras-payload")
+	wantSHA := sha256Hex(payload)
+	if err := os.WriteFile(badNamePath, payload, 0o600); err != nil {
+		t.Fatalf("WriteFile badName: %v", err)
+	}
+	if err := lib.InitExtras("relative/path/"+extrasName, wantSHA); !errors.Is(err, ErrUnsafeLibraryPath) {
+		t.Fatalf("relative path err = %v, want ErrUnsafeLibraryPath", err)
+	}
+	if err := lib.InitExtras(badNamePath, wantSHA); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("bad basename err = %v, want ErrInvalidInput", err)
+	}
+
+	goodPath := filepath.Join(dir, extrasName)
+	if err := os.WriteFile(goodPath, payload, 0o600); err != nil {
+		t.Fatalf("WriteFile good: %v", err)
+	}
+	if err := lib.InitExtras(goodPath, sha256Hex([]byte("wrong-payload"))); !errors.Is(err, ErrChecksumMismatch) {
+		t.Fatalf("wrong checksum err = %v, want ErrChecksumMismatch", err)
+	}
+	if b.initExtrasCalls != 0 {
+		t.Fatalf("InitializeExtras called %d times on rejected inputs, want 0", b.initExtrasCalls)
+	}
+
+	if err := lib.InitExtras(goodPath, wantSHA); err != nil {
+		t.Fatalf("InitExtras valid: %v", err)
+	}
+	resolvedDir, _ := filepath.EvalSymlinks(dir)
+	if b.initExtrasCalls != 1 || b.initExtrasDir != resolvedDir || b.initExtrasSearch != 0 {
+		t.Fatalf("InitializeExtras = (calls=%d, dir=%q, search=%d), want (1, %q, 0)",
+			b.initExtrasCalls, b.initExtrasDir, b.initExtrasSearch, resolvedDir)
+	}
+
+	// 2. AutoLoad(..., WithHiPOExtras(true)) downloads both libhighs and libhighs_extras and initializes extras.
+	mainPayload := []byte("mock-main-libhighs-bytes")
+	mainSHA := sha256Hex(mainPayload)
+	mainEntry := "runtimes/test/native/highs.bin"
+	mainZip := makeMockZip(t, mainEntry, mainPayload)
+
+	extrasEntry := "runtimes/test/native/" + extrasName
+	extrasZip := makeMockZip(t, extrasEntry, payload)
+
+	var mainHits, extrasHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case filepath.Base(r.URL.Path) == abi.PinnedExtrasArchiveName:
+			extrasHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(extrasZip)
+		default:
+			mainHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(mainZip)
+		}
+	}))
+	defer srv.Close()
+
+	b2 := newFakeBackend()
+	mainArt := abi.Artifact{
+		GOOS:               runtime.GOOS,
+		GOARCH:             runtime.GOARCH,
+		ArchiveEntry:       mainEntry,
+		LibraryFileName:    "libhighs.bin",
+		CandidateFileNames: []string{"libhighs.bin"},
+		SHA256:             mainSHA,
+	}
+	extrasArt := abi.Artifact{
+		GOOS:               runtime.GOOS,
+		GOARCH:             runtime.GOARCH,
+		ArchiveEntry:       extrasEntry,
+		LibraryFileName:    extrasName,
+		CandidateFileNames: []string{extrasName},
+		SHA256:             wantSHA,
+	}
+	deps := autoLoadDeps{
+		artifact:       func() (abi.Artifact, error) { return mainArt, nil },
+		extrasArtifact: func() (abi.Artifact, error) { return extrasArt, nil },
+		load: func(path, sha string) (*Library, error) {
+			return newLibraryFromAPI(b2.api, path), nil
+		},
+	}
+	cacheDir := t.TempDir()
+	gotLib, err := autoLoadWithDeps(
+		context.Background(),
+		cacheDir,
+		deps,
+		WithDownloadBaseURL(srv.URL+"/main"),
+		WithExtrasDownloadBaseURL(srv.URL+"/extras"),
+		WithHTTPClient(srv.Client()),
+		WithSkipSystemPaths(true),
+		WithHiPOExtras(true),
+	)
+	if err != nil {
+		t.Fatalf("AutoLoad with WithHiPOExtras(true): %v", err)
+	}
+	if gotLib == nil || mainHits.Load() != 1 || extrasHits.Load() != 1 || b2.initExtrasCalls != 1 || b2.initExtrasSearch != 0 {
+		t.Fatalf("unexpected HiPO AutoLoad result: mainHits=%d extrasHits=%d initCalls=%d search=%d",
+			mainHits.Load(), extrasHits.Load(), b2.initExtrasCalls, b2.initExtrasSearch)
+	}
+
+	// Second call hits cache with zero extra downloads.
+	if err := gotLib.autoInitExtrasWithConfig(
+		context.Background(),
+		cacheDir,
+		&autoLoadConfig{
+			extrasDownloadBaseURL: srv.URL + "/extras",
+			httpClient:            srv.Client(),
+			skipSystemPaths:       true,
+		},
+		deps.extrasArtifact,
+	); err != nil {
+		t.Fatalf("cached AutoInitExtras: %v", err)
+	}
+	if extrasHits.Load() != 1 {
+		t.Fatalf("extrasHits after cached AutoInitExtras = %d, want 1", extrasHits.Load())
+	}
+}

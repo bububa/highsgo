@@ -17,9 +17,11 @@ import (
 )
 
 var (
-	nativeLibOnce sync.Once
-	nativeLib     *highs.Library
-	nativeLibErr  error
+	nativeLibOnce     sync.Once
+	nativeLib         *highs.Library
+	nativeLibErr      error
+	nativeExtrasReady bool
+	nativeExtrasErr   error
 )
 
 func loadNativeLibrary(t *testing.T) *highs.Library {
@@ -39,22 +41,46 @@ func loadNativeLibrary(t *testing.T) *highs.Library {
 				return
 			}
 			nativeLib, nativeLibErr = highs.Load(explicit, art.SHA256)
+		} else {
+			// Try local cache / system discovery first without network.
+			lib, err := highs.AutoLoad(ctx, "", highs.WithDisableDownload(true))
+			if err == nil {
+				nativeLib = lib
+			} else if os.Getenv("HIGHS_ALLOW_DOWNLOAD") == "1" || os.Getenv("CI") == "true" {
+				nativeLib, nativeLibErr = highs.AutoLoad(ctx, "")
+			} else {
+				nativeLibErr = err
+			}
+		}
+
+		if nativeLibErr != nil || nativeLib == nil {
 			return
 		}
 
-		// Try local cache / system discovery first without network.
-		lib, err := highs.AutoLoad(ctx, "", highs.WithDisableDownload(true))
-		if err == nil {
-			nativeLib = lib
+		// Initialize optional HiPO extras immediately after loading libhighs
+		// (before any Model.Solve call in the process triggers HiGHS's
+		// process-wide first-call extras cache).
+		extrasArt, err := abi.CurrentExtrasArtifact()
+		if err != nil {
 			return
 		}
-
-		if os.Getenv("HIGHS_ALLOW_DOWNLOAD") == "1" || os.Getenv("CI") == "true" {
-			nativeLib, nativeLibErr = highs.AutoLoad(ctx, "")
+		if explicitExtras := os.Getenv("HIGHS_EXTRAS_PATH"); explicitExtras != "" {
+			if err := nativeLib.InitExtras(explicitExtras, extrasArt.SHA256); err != nil {
+				nativeExtrasErr = err
+			} else {
+				nativeExtrasReady = true
+			}
 			return
 		}
-
-		nativeLibErr = err
+		if err := nativeLib.AutoInitExtras(ctx, "", highs.WithDisableDownload(true)); err == nil {
+			nativeExtrasReady = true
+		} else if os.Getenv("HIGHS_ALLOW_DOWNLOAD") == "1" || os.Getenv("CI") == "true" {
+			if err := nativeLib.AutoInitExtras(ctx, ""); err != nil {
+				nativeExtrasErr = err
+			} else {
+				nativeExtrasReady = true
+			}
+		}
 	})
 
 	if nativeLibErr != nil {
@@ -1862,4 +1888,63 @@ func TestNativeQuadExprObjective(t *testing.T) {
 	assertNear(t, "LP x", solLin.Value(x), 0.0, 1e-5)
 	assertNear(t, "LP y", solLin.Value(y), 4.0, 1e-5)
 	assertNear(t, "LP obj", solLin.Objective, 21.0, 1e-5)
+}
+
+func TestNativeHiPOExtras(t *testing.T) {
+	lib := loadNativeLibrary(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	if nativeExtrasErr != nil {
+		t.Fatalf("HiPO extras initialization failed: %v", nativeExtrasErr)
+	}
+	if !nativeExtrasReady {
+		t.Skip("libhighs_extras not installed locally; set HIGHS_EXTRAS_PATH or HIGHS_ALLOW_DOWNLOAD=1 to run HiPO tests")
+	}
+
+	// 1. Solve a continuous LP using HiPO interior-point solver.
+	mLP, err := lib.NewModel(highs.WithSolver("hipo"))
+	if err != nil {
+		t.Fatalf("NewModel(hipo LP): %v", err)
+	}
+	defer mLP.Close()
+
+	x, _ := mLP.AddContinuousVar(0, math.Inf(1), 2)
+	y, _ := mLP.AddContinuousVar(0, math.Inf(1), 3)
+	_, _ = mLP.AddGE(4, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 1})
+	_, _ = mLP.AddGE(6, highs.Term{Var: x, Coeff: 1}, highs.Term{Var: y, Coeff: 2})
+
+	solLP, err := mLP.Solve(ctx)
+	if err != nil || !solLP.IsOptimal() {
+		t.Fatalf("HiPO LP Solve = (%+v, %v)", solLP, err)
+	}
+	assertNear(t, "HiPO LP obj", solLP.Objective, 10.0, 1e-5)
+	assertNear(t, "HiPO LP x", solLP.Value(x), 2.0, 1e-5)
+	assertNear(t, "HiPO LP y", solLP.Value(y), 2.0, 1e-5)
+
+	// 2. Solve a maximization concave QP using HiPO (new in HiGHS v1.16.1).
+	mQP, err := lib.NewModel(highs.WithSolver("hipo"))
+	if err != nil {
+		t.Fatalf("NewModel(hipo QP): %v", err)
+	}
+	defer mQP.Close()
+
+	u, _ := mQP.AddContinuousVar(0, 10, 0)
+	v, _ := mQP.AddContinuousVar(0, 10, 0)
+	_, _ = mQP.AddExprLE(highs.NewExpr().AddVar(u).AddVar(v), 5)
+	qObj := highs.NewQuadExpr().
+		AddSquaredLinExpr(-1, highs.NewExpr().AddVar(u).AddConst(-1.5)).
+		AddSquaredLinExpr(-1, highs.NewExpr().AddVar(v).AddConst(-2.5)).
+		AddConst(10)
+	if err := mQP.SetQuadObjective(qObj, highs.Maximize); err != nil {
+		t.Fatalf("SetQuadObjective: %v", err)
+	}
+
+	solQP, err := mQP.Solve(ctx)
+	if err != nil || !solQP.IsOptimal() {
+		t.Fatalf("HiPO QP Solve = (%+v, %v)", solQP, err)
+	}
+	assertNear(t, "HiPO QP obj", solQP.Objective, 10.0, 1e-4)
+	assertNear(t, "HiPO QP u", solQP.Value(u), 1.5, 1e-4)
+	assertNear(t, "HiPO QP v", solQP.Value(v), 2.5, 1e-4)
 }

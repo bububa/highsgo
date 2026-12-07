@@ -47,6 +47,23 @@ lib, err := highs.AutoLoad(ctx, "/var/cache/myapp/highs",
 )
 ```
 
+### Enabling the HiPO interior-point solver (opt-in `Highs.Native.Extras`)
+
+`Highs.Native.Extras` is licensed under `Apache-2.0 AND BSD-3-Clause` and is disabled by default. Because HiGHS probes optional extras on early solves and caches the result process-wide, always initialize extras immediately after loading `Library` (before the first `Model.Solve` call in the process):
+
+```go
+// Option 1: auto-download & verify both libhighs and libhighs_extras together.
+lib, err := highs.AutoLoad(ctx, "", highs.WithHiPOExtras(true))
+if err != nil {
+	return err
+}
+
+// Option 2: initialize a pre-installed local extras library explicitly (fail-closed SHA-256).
+// err = lib.InitExtras("/opt/vendor/highs/libhighs_extras.dylib", expectedExtrasSHA256)
+
+m, err := lib.NewModel(highs.WithSolver("hipo"))
+```
+
 ---
 
 ## 2. Continuous LP (Minimization & Maximization)
